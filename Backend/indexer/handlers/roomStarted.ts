@@ -11,8 +11,8 @@ export async function handleRoomStarted(log: any) {
   room.currentKing = firstPlayer;
   room.expiryBlock = expiryBlock.toString();
   
-  await redis.setex(`room:${roomId}`, 7200, JSON.stringify(room));
-  await redis.sadd(`room:${roomId}:participants`, firstPlayer);
+  await redis.set(`room:${roomId}`, JSON.stringify(room), { EX: 7200 });
+  await redis.sAdd(`room:${roomId}:participants`, firstPlayer);
   
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'ROOM_STARTED',

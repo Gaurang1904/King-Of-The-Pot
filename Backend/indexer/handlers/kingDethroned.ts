@@ -9,8 +9,8 @@ export async function handleKingDethroned(log: any) {
   const room = JSON.parse(roomData);
   room.totalPot = (BigInt(room.totalPot) + loss).toString();
   
-  await redis.setex(`room:${roomId}`, 7200, JSON.stringify(room));
-  
+  await redis.set(`room:${roomId}`, JSON.stringify(room), { EX: 7200 });
+
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'KING_DETHRONED',
     oldKing,

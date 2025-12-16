@@ -17,8 +17,8 @@ export async function handleRoomCreated(log: any) {
     expiryBlock: null,
   };
 
-  await redis.setex(`room:${roomId}`, 7200, JSON.stringify(room)); // 2 hour TTL
-  await redis.sadd('rooms:active', roomId.toString());
+  await redis.set(`room:${roomId}`, JSON.stringify(room), { EX: 7200 });
+  await redis.sAdd('rooms:active', roomId.toString());
   
   console.log(`Room created: ${roomId}`);
 }

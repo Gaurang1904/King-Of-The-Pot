@@ -11,8 +11,8 @@ export async function handleNewKing(log: any) {
   room.currentBid = bid.toString();
   room.expiryBlock = expiryBlock.toString();
   
-  await redis.setex(`room:${roomId}`, 7200, JSON.stringify(room));
-  await redis.sadd(`room:${roomId}:participants`, king);
+  await redis.set(`room:${roomId}`, JSON.stringify(room), { EX: 7200 });
+  await redis.sAdd(`room:${roomId}:participants`, king);
   
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'NEW_KING',

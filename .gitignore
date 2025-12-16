@@ -1,0 +1,43 @@
+############################
+# Node / Backend
+############################
+**/node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+############################
+# Environment files
+############################
+.env
+.env.*
+!.env.example
+
+############################
+# TypeScript / Build output
+############################
+dist/
+build/
+out/
+coverage/
+*.tsbuildinfo
+
+############################
+# Foundry / Solidity
+############################
+Contracts/out/
+Contracts/cache/
+Contracts/broadcast/
+
+############################
+# OS / Editor junk
+############################
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+############################
+# Misc
+############################
+*.log

@@ -1,15 +1,15 @@
 # King of the Pot - Timeout-Based Jackpot Game
 
 ## Overview
-On-chain PvP game where players compete to be the last "King" when the timer expires. Built on Base chain using USDC.
+On-chain PvP game where players compete to be the last "King" when timer expires. Built on Base chain using USDC.
 
 ## Game Mechanics
 
 ### Core Concept
-- Creator seeds a pot with USDC
+- Creator seeds pot with USDC
 - Players overtake by bidding higher amounts
-- Each overtake resets the timer
-- Last king when timer expires wins the pot
+- Each overtake resets timer
+- Last king when timer expires wins pot
 
 ### Room Types
 | Type | Seed | Step | Refund | Rake | Timer |
@@ -20,90 +20,147 @@ On-chain PvP game where players compete to be the last "King" when the timer exp
 
 ### Key Rules
 - First player bids ≥ seed amount
-- Subsequent bids must be ≥ currentBid × step%
-- Dethroned kings receive refund% back, rest stays in pot
-- Timer resets to full window on each overtake
+- Subsequent bids ≥ currentBid × step%
+- Dethroned kings receive refund%, rest stays in pot
+- Timer resets on each overtake
 - Creator cannot play in own room
+- Creator can cancel before first player joins
 
 ### Finalization
-- **0-24h after expiry**: Only winner can finalize (no reward)
-- **24h+ after expiry**: Anyone can finalize (gets 0.5-1 USDC reward)
+- **0-24h**: Only winner can finalize (no reward)
+- **24h+**: Anyone can finalize (0.5-1 USDC reward)
 
 ## Technical Stack
 
 ### Smart Contract
-- Solidity ^0.8.20
-- OpenZeppelin: ERC20, ReentrancyGuard, Ownable, Pausable
-- Deployed on Base (2s blocks)
-- Single contract handles all rooms
+- **Solidity**: ^0.8.20
+- **OpenZeppelin**: ERC20, ReentrancyGuard, Ownable, Pausable
+- **Network**: Base Sepolia (testnet) / Base (mainnet)
+- **Block time**: 2s
+- Single contract manages all rooms
 
-### Key Features
-- CEI pattern for reentrancy safety
-- Basis points for precise percentages
-- Immutable USDC token
-- Emergency pause functionality
+**Security:**
+- CEI pattern
+- Basis points for precision
+- Emergency pause
+- Full test coverage
 
-### Testing
-- Foundry test suite
-- Full coverage: create, cancel, overtake, finalize
-- Edge cases: tiny pots, rounding, re-entry, pause
+### Backend
+- **Indexer**: Viem (event listening)
+- **Cache**: Redis (active rooms)
+- **Database**: PostgreSQL (finalized rooms, history)
+- **API**: Express + Socket.io
+- **Real-time**: WebSocket updates
+
+**Architecture:**
+```
+Contract Events → Indexer → Redis (active) + Postgres (finalized) → API → Frontend
+```
 
 ## Repository Structure
 ```
-Contracts/
-├── src/
-│   └── Game.sol
-├── test/
-│   └── potGame.t.sol
-├── foundry.toml
-└── .gitignore
+King-Of-The-Pot/
+├── Contracts/
+│   ├── src/
+│   │   ├── Game.sol
+│   │   └── MockUSDC.sol
+│   ├── test/
+│   │   └── potGame.t.sol
+│   └── script/
+│       └── Deploy.s.sol
+└── Backend/
+    ├── indexer/
+    │   ├── index.ts
+    │   └── handlers/
+    ├── api/
+    │   └── server.ts
+    └── lib/
+        ├── db.ts
+        └── redis.ts
 ```
 
 ## Deployment
 
 ### Prerequisites
-- Foundry installed
-- Base RPC URL
-- Deployer private key
-- USDC address: `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
+- Foundry
+- PostgreSQL
+- Redis
+- Alchemy API key
 
-### Deploy
+### 1. Deploy Contracts
 ```bash
-forge create src/Game.sol:PotGame \
-  --rpc-url $BASE_RPC \
-  --private-key $PRIVATE_KEY \
-  --constructor-args <PROTOCOL_WALLET> <USDC_ADDRESS>
+cd Contracts
+source .env
+forge script script/Deploy.s.sol:DeployScript \
+  --rpc-url $BASE_SEPOLIA_RPC \
+  --broadcast \
+  --verify
+```
+
+Deploys: MockUSDC + PotGame
+
+### 2. Setup Backend
+```bash
+cd Backend
+npm install
+
+# Create .env
+CONTRACT_ADDRESS=0x...
+BASE_RPC_WSS=wss://base-sepolia.g.alchemy.com/v2/69LVUd8QTexYUij-clrx1
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=king_of_pot
+DB_USER=postgres
+DB_PASSWORD=...
+REDIS_URL=redis://localhost:6379
+PORT=3000
+
+# Create DB tables
+psql -U postgres -d king_of_pot < schema.sql
+
+# Start
+npm run dev
 ```
 
 ## Testing
+
+### Contracts
 ```bash
-# Run all tests
 forge test -vv
-
-# Specific test
 forge test --match-test test_CreateCasualRoom -vvv
-
-# Gas report
 forge test --gas-report
 ```
 
-## Security
-- Audited for reentrancy, underflow, CEI violations
-- nonReentrant on all state-changing functions
-- Partial refunds prevent total loss
-- 24h fallback ensures payout execution
+### Backend
+```bash
+# Test API
+curl http://localhost:3000/rooms/active
+curl http://localhost:3000/health
+```
+
+## API Endpoints
+
+**Rooms:**
+- `GET /rooms/active` - Active rooms
+- `GET /rooms/:id` - Room details
+- `GET /rooms/:id/min-bid` - Calculate next bid
+- `GET /rooms/finalized` - Completed rooms
+
+**WebSocket:**
+- Subscribe: `socket.emit('subscribe', roomId)`
+- Updates: `socket.on('update', data)`
 
 ## Economics
-- Protocol earns 50% of rake
-- Creator earns 50% of rake
-- All funds locked in contract until finalization
-- Zero-sum game minus rake
+- Protocol: 50% of rake
+- Creator: 50% of rake
+- Dethroned players: lose (100-refund)%
+- Winner: totalPot - rake
 
-## Future Enhancements
-- Multi-token support
-- Dynamic room parameters
-- Leaderboard system
-- Mobile app integration
+## Contract Addresses
+
+**Base Sepolia:**
+- MockUSDC: `0xc5b5D7646762786609d5f4c8136F54d66f87B939`
+- PotGame: `0x8edd3b3b2c31EDE2dF76CF81B9F03B9447c2297A`
 
 ## License
-SPDX-License-Identifier: MIT
+MIT

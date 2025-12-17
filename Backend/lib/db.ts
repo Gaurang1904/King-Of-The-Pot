@@ -1,11 +1,11 @@
 import { Pool } from 'pg';
 
 export const pool = new Pool({
-  host: process.env.DB_HOST || 'localhost',
-  port: Number(process.env.DB_PORT) || 5432,
-  database: process.env.DB_NAME || 'king_of_pot',
-  user: process.env.DB_USER || 'postgres',
-  password: process.env.DB_PASSWORD,
+  host: 'localhost',
+  port: 5432,
+  database: 'king_of_pot',
+  user: 'postgres',
+  password: 'Gaurang123',
 });
 
 export async function initDB() {
@@ -69,3 +69,12 @@ export const roomConfigs: RoomConfig[] = [
   { seedAmount: '20000000', stepBps: 12000, refundBps: 7500, rakeBps: 500, timerBlocks: 90 },
   { seedAmount: '100000000', stepBps: 11500, refundBps: 8000, rakeBps: 450, timerBlocks: 150 },
 ];
+
+pool.connect((err, client, release) => {
+  if (err) {
+    console.error('Postgres connection error:', err.stack);
+  } else {
+    console.log('Postgres connected');
+    release();
+  }
+})

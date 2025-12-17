@@ -28,6 +28,14 @@ app.get('/rooms/active', async (req, res) => {
   res.json(rooms.filter(Boolean));
 });
 
+// Get finalized rooms (from Postgres)
+app.get('/rooms/finalized', async (req, res) => {
+  const result = await pool.query(
+    'SELECT * FROM rooms WHERE finalized = true ORDER BY created_at DESC LIMIT 50'
+  );
+  res.json(result.rows);
+});
+
 // Get room by ID (Redis first, fallback Postgres)  
 app.get('/rooms/:id', async (req, res) => {
   const data = await redis.get(`room:${req.params.id}`);
@@ -40,14 +48,6 @@ app.get('/rooms/:id', async (req, res) => {
   if (result.rows.length === 0) return res.status(404).json({ error: 'Room not found' });
   
   res.json(result.rows[0]);
-});
-
-// Get finalized rooms (from Postgres)
-app.get('/rooms/finalized', async (req, res) => {
-  const result = await pool.query(
-    'SELECT * FROM rooms WHERE finalized = true ORDER BY created_at DESC LIMIT 50'
-  );
-  res.json(result.rows);
 });
 
 // Get min next bid

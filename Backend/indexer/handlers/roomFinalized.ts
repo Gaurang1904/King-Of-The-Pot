@@ -40,7 +40,7 @@ export async function handleRoomFinalized(log: any) {
   // Remove from Redis
   await redis.del(`room:${roomId}`);
   await redis.del(`room:${roomId}:participants`);
-  await redis.Srem('rooms:active', roomId.toString());
+  await redis.sRem('rooms:active', roomId.toString());
   
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'FINALIZED',

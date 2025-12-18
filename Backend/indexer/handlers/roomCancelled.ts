@@ -4,7 +4,7 @@ export async function handleRoomCancelled(log: any) {
   const { roomId } = log.args;
   
   await redis.del(`room:${roomId}`);
-  await redis.Srem('rooms:active', roomId.toString());
+  await redis.sRem('rooms:active', roomId.toString());
   
   console.log(`Room cancelled: ${roomId}`);
 }

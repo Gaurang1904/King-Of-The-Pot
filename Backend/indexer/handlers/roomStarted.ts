@@ -3,6 +3,9 @@ import { redis } from '../../lib/redis';
 export async function handleRoomStarted(log: any) {
   const { roomId, firstPlayer, expiryBlock } = log.args;
   
+  // Wait 100ms to let NewKing event process first
+  await new Promise(resolve => setTimeout(resolve, 100));
+  
   const roomData = await redis.get(`room:${roomId}`);
   if (!roomData) {
     console.error(`Room ${roomId} not found in Redis`);
@@ -11,7 +14,7 @@ export async function handleRoomStarted(log: any) {
   
   const room = JSON.parse(roomData);
   room.started = true;
-  room.currentKing = firstPlayer;
+  // Don't overwrite currentKing - NewKing already set it
   room.expiryBlock = expiryBlock.toString();
   
   console.log(`Updating room ${roomId}:`, JSON.stringify(room));

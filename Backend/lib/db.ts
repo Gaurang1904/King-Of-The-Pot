@@ -1,11 +1,11 @@
-import { Pool } from 'pg';
+import { Pool } from "pg";
 
 export const pool = new Pool({
-  host: 'localhost',
+  host: "localhost",
   port: 5432,
-  database: 'king_of_pot',
-  user: 'postgres',
-  password: 'Gaurang123',
+  database: "king_of_pot",
+  user: "abhinav",
+  password: "abhinav",
 });
 
 export async function initDB() {
@@ -53,7 +53,7 @@ export async function initDB() {
     
     CREATE INDEX IF NOT EXISTS idx_king_changes_room ON king_changes(room_id);
   `);
-  console.log('Database initialized');
+  console.log("Database initialized");
 }
 
 export interface RoomConfig {
@@ -65,16 +65,34 @@ export interface RoomConfig {
 }
 
 export const roomConfigs: RoomConfig[] = [
-  { seedAmount: '10000000', stepBps: 11500, refundBps: 9000, rakeBps: 500, timerBlocks: 150 },
-  { seedAmount: '20000000', stepBps: 12000, refundBps: 7500, rakeBps: 500, timerBlocks: 90 },
-  { seedAmount: '100000000', stepBps: 11500, refundBps: 8000, rakeBps: 450, timerBlocks: 150 },
+  {
+    seedAmount: "10000000",
+    stepBps: 11500,
+    refundBps: 9000,
+    rakeBps: 500,
+    timerBlocks: 150,
+  },
+  {
+    seedAmount: "20000000",
+    stepBps: 12000,
+    refundBps: 7500,
+    rakeBps: 500,
+    timerBlocks: 90,
+  },
+  {
+    seedAmount: "100000000",
+    stepBps: 11500,
+    refundBps: 8000,
+    rakeBps: 450,
+    timerBlocks: 150,
+  },
 ];
 
 pool.connect((err, client, release) => {
   if (err) {
-    console.error('Postgres connection error:', err.stack);
+    console.error("Postgres connection error:", err.stack);
   } else {
-    console.log('Postgres connected');
+    console.log("Postgres connected");
     release();
   }
-})
+});

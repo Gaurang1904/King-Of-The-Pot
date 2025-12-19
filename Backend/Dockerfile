@@ -13,5 +13,5 @@ COPY . .
 # Default port (override with PORT env)
 EXPOSE 3000
 
-# Start the API server; run `npm run indexer` if you want the indexer instead
-CMD ["npm", "run", "api"]
+# Start both API and indexer
+CMD ["npm", "run", "dev"]

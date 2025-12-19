@@ -83,8 +83,7 @@ King-Of-The-Pot/
 
 ### Prerequisites
 - Foundry
-- PostgreSQL
-- Redis
+- Docker + Docker Compose (for local infra)
 - Alchemy API key
 
 ### 1. Deploy Contracts
@@ -99,12 +98,48 @@ forge script script/Deploy.s.sol:DeployScript \
 
 Deploys: MockUSDC + PotGame
 
-### 2. Setup Backend
+### 2. Setup Backend (Docker)
+```bash
+cd Backend
+npm install
+```
+
+Create `.env` in `Backend/`:
+```
+CONTRACT_ADDRESS=0x...
+BASE_RPC_WSS=wss://base-sepolia.g.alchemy.com/v2/69LVUd8QTexYUij-clrx1
+DB_HOST=postgres
+DB_PORT=5432
+DB_NAME=king_of_pot
+DB_USER=abhinav
+DB_PASSWORD=...
+REDIS_URL=redis://redis:6379
+PORT=3000
+```
+
+Start the stack:
+```bash
+docker compose up --build
+```
+
+Postgres tables are created from `Backend/db/init.sql` on first boot.
+If the Postgres volume already exists, re-run the SQL:
+```bash
+docker compose exec postgres psql -U abhinav -d king_of_pot -f /docker-entrypoint-initdb.d/init.sql
+```
+
+Check tables inside the container:
+```bash
+docker compose exec postgres psql -U abhinav -d king_of_pot
+\dt
+```
+
+### 3. Setup Backend (Local, no Docker)
 ```bash
 cd Backend
 npm install
 
-# Create .env
+# Create .env (local services)
 CONTRACT_ADDRESS=0x...
 BASE_RPC_WSS=wss://base-sepolia.g.alchemy.com/v2/69LVUd8QTexYUij-clrx1
 DB_HOST=localhost
@@ -115,8 +150,8 @@ DB_PASSWORD=...
 REDIS_URL=redis://localhost:6379
 PORT=3000
 
-# Create DB tables
-psql -U postgres -d king_of_pot < schema.sql
+# Create DB tables locally
+psql -U postgres -d king_of_pot < Backend/db/init.sql
 
 # Start
 npm run dev

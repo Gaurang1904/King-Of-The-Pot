@@ -5,6 +5,7 @@ export async function handleKingDethroned(log: any) {
   
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'KING_DETHRONED',
+    roomId: roomId.toString(),
     oldKing,
     refund: refund.toString(),
   }));

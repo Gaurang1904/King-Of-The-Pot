@@ -24,6 +24,7 @@ export async function handleRoomStarted(log: any) {
   
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'ROOM_STARTED',
+    roomId: roomId.toString(),
     firstPlayer,
     expiryBlock: expiryBlock.toString(),
   }));

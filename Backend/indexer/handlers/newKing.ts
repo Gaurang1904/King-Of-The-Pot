@@ -28,9 +28,11 @@ export async function handleNewKing(log: any) {
   
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'NEW_KING',
+    roomId: roomId.toString(),
     king,
     bid: newBid.toString(),
     expiryBlock: expiryBlock.toString(),
+    started: true,
   }));
   
   console.log(`New king: ${roomId}`);

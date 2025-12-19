@@ -44,6 +44,7 @@ export async function handleRoomFinalized(log: any) {
   
   await redis.publish(`room:${roomId}`, JSON.stringify({
     type: 'FINALIZED',
+    roomId: roomId.toString(),
     winner,
     payout: payout.toString(),
   }));

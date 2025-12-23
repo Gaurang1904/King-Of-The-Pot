@@ -218,7 +218,4 @@ async function startServer() {
   server.listen(PORT, () => console.log(`API running on ${PORT}`));
 }
 
-startServer().catch((err) => {
-  console.error("Server failed to start:", err);
-  process.exit(1);
-});
+startServer();

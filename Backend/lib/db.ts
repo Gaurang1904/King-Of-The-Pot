@@ -1,11 +1,11 @@
-import { Pool } from 'pg';
+import { Pool } from "pg";
 
 export const pool = new Pool({
-  host: 'localhost',
-  port: 5432,
-  database: 'king_of_pot',
-  user: 'postgres',
-  password: 'Gaurang123',
+  host: process.env.DB_HOST || "localhost",
+  port: Number(process.env.DB_PORT || 5432),
+  database: process.env.DB_NAME || "king_of_pot",
+  user: process.env.DB_USER || "postgres",
+  password: process.env.DB_PASSWORD || "",
 });
 
 /* ---------------- EVENT TABLES ONLY ---------------- */
@@ -62,28 +62,33 @@ export async function initDB() {
     CREATE TABLE IF NOT EXISTS withdrawal_claimed_events (
       tx_hash TEXT PRIMARY KEY,
       block_number BIGINT NOT NULL,
-      user_address VARCHAR(42) NOT NULL,
-      amount NUMERIC(78,0) NOT NULL
+      timestamp TIMESTAMP DEFAULT NOW()
     );
-
-    CREATE TABLE IF NOT EXISTS room_creation_fee_updated_events (
-      tx_hash TEXT PRIMARY KEY,
-      block_number BIGINT NOT NULL,
-      old_fee NUMERIC(78,0) NOT NULL,
-      new_fee NUMERIC(78,0) NOT NULL
-    );
+    
+    CREATE INDEX IF NOT EXISTS idx_king_changes_room ON king_changes(room_id);
   `);
-
-  console.log('Event database initialized');
+  console.log('Database initialized');
 }
 
-/* ---------------- CONNECTION CHECK ---------------- */
+export interface RoomConfig {
+  seedAmount: string;
+  stepBps: number;
+  refundBps: number;
+  rakeBps: number;
+  timerBlocks: number;
+}
+
+export const roomConfigs: RoomConfig[] = [
+  { seedAmount: '10000000', stepBps: 11500, refundBps: 9000, rakeBps: 500, timerBlocks: 150 },
+  { seedAmount: '20000000', stepBps: 12000, refundBps: 7500, rakeBps: 500, timerBlocks: 90 },
+  { seedAmount: '100000000', stepBps: 11500, refundBps: 8000, rakeBps: 450, timerBlocks: 150 },
+];
 
 pool.connect((err, client, release) => {
   if (err) {
-    console.error('Postgres connection error:', err.stack);
+    console.error("Postgres connection error:", err.stack);
   } else {
-    console.log('Postgres connected');
+    console.log("Postgres connected");
     release();
   }
 });

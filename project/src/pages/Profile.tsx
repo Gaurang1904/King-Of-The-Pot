@@ -1,18 +1,39 @@
 import { useState, useEffect } from "react";
-import { useAccount } from "wagmi";
+import {
+  useAccount,
+  useWriteContract,
+  useWaitForTransactionReceipt,
+} from "wagmi";
 import { useTheme } from "../context/ThemeContext";
-import { Crown, TrendingUp, Trophy, Target, Loader2, User } from "lucide-react";
+import {
+  Trophy,
+  Target,
+  Loader2,
+  User,
+  Wallet,
+  Crown,
+  TrendingUp,
+} from "lucide-react";
 import { api } from "../config/api";
 import { formatUSDC } from "../config/utils";
+import { CONTRACT_ADDRESS } from "../config/wagmi";
+import { POT_GAME_ABI } from "../config/abis";
+import { UserHistory, UserWin, UserLoss, UserWithdrawal, CreatorStats } from "../types";
 
 export default function Profile() {
   const { theme } = useTheme();
   const isDark = theme === "dark";
   const { address, isConnected } = useAccount();
-  const [tab, setTab] = useState<"creator" | "participant">("participant");
-  const [creatorStats, setCreatorStats] = useState<any>(null);
-  const [participantStats, setParticipantStats] = useState<any>(null);
+  const [tab, setTab] = useState<"player" | "creator" | "history">("player");
+  const [userHistory, setUserHistory] = useState<UserHistory | null>(null);
+  const [creatorStats, setCreatorStats] = useState<CreatorStats | null>(null);
+  const [pendingWithdrawal, setPendingWithdrawal] = useState<string>("0");
   const [loading, setLoading] = useState(true);
+
+  const { writeContract: withdraw, data: withdrawHash } = useWriteContract();
+  const { isLoading: isWithdrawing } = useWaitForTransactionReceipt({
+    hash: withdrawHash,
+  });
 
   useEffect(() => {
     if (!address) return;
@@ -20,12 +41,14 @@ export default function Profile() {
     const fetchStats = async () => {
       setLoading(true);
       try {
-        const [creator, participant] = await Promise.all([
+        const [history, creator, withdrawal] = await Promise.all([
+          api.getUserHistory(address),
           api.getUserCreatorStats(address),
-          api.getUserParticipantStats(address),
+          api.getPendingWithdrawal(address),
         ]);
+        setUserHistory(history);
         setCreatorStats(creator);
-        setParticipantStats(participant);
+        setPendingWithdrawal(withdrawal.pendingWithdrawal);
       } catch (error) {
         console.error("Failed to fetch stats:", error);
       } finally {
@@ -35,6 +58,23 @@ export default function Profile() {
 
     fetchStats();
   }, [address]);
+
+  useEffect(() => {
+    if (withdrawHash && !isWithdrawing && address) {
+      setTimeout(async () => {
+        const withdrawal = await api.getPendingWithdrawal(address);
+        setPendingWithdrawal(withdrawal.pendingWithdrawal);
+      }, 2000);
+    }
+  }, [withdrawHash, isWithdrawing, address]);
+
+  const handleWithdraw = () => {
+    withdraw({
+      address: CONTRACT_ADDRESS,
+      abi: POT_GAME_ABI,
+      functionName: "withdraw",
+    });
+  };
 
   if (!isConnected || !address) {
     return (
@@ -98,9 +138,9 @@ export default function Profile() {
         {/* Tab Switcher */}
         <div className="flex gap-3 mb-8">
           <button
-            onClick={() => setTab("participant")}
+            onClick={() => setTab("player")}
             className={`px-6 py-2 rounded-lg font-medium border-2 transition-all ${
-              tab === "participant"
+              tab === "player"
                 ? isDark
                   ? "bg-green-900/20 border-green-600 text-green-400"
                   : "bg-green-50 border-green-500 text-green-700"
@@ -125,51 +165,102 @@ export default function Profile() {
           >
             Creator Stats
           </button>
+          <button
+            onClick={() => setTab("history")}
+            className={`px-6 py-2 rounded-lg font-medium border-2 transition-all ${
+              tab === "history"
+                ? isDark
+                  ? "bg-blue-900/20 border-blue-600 text-blue-400"
+                  : "bg-blue-50 border-blue-500 text-blue-700"
+                : isDark
+                ? "bg-gray-900 border-gray-700 text-gray-400"
+                : "bg-gray-100 border-gray-300 text-gray-600"
+            }`}
+          >
+            Full History
+          </button>
         </div>
 
-        {/* Participant Stats */}
-        {tab === "participant" && participantStats && (
+        {/* Player Stats Tab */}
+        {tab === "player" && userHistory && (
           <div className="space-y-6">
+            {/* Pending Withdrawal Card */}
+            <div
+              className={`${
+                isDark ? "bg-gray-900" : "bg-gray-50"
+              } rounded-xl border-2 ${
+                isDark ? "border-yellow-600" : "border-yellow-400"
+              } p-6`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-4">
+                  <Wallet
+                    className={`w-8 h-8 ${
+                      isDark ? "text-yellow-400" : "text-yellow-600"
+                    }`}
+                  />
+                  <div>
+                    <p
+                      className={`text-sm ${
+                        isDark ? "text-gray-400" : "text-gray-600"
+                      }`}
+                    >
+                      Pending Withdrawal
+                    </p>
+                    <p
+                      className={`text-3xl font-bold ${
+                        isDark ? "text-white" : "text-black"
+                      }`}
+                    >
+                      {formatUSDC(pendingWithdrawal)} USDC
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={handleWithdraw}
+                  disabled={pendingWithdrawal === "0" || isWithdrawing}
+                  className={`px-6 py-3 rounded-lg font-semibold border-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                    isDark
+                      ? "bg-yellow-900/20 border-yellow-600 text-yellow-400 hover:bg-yellow-900/40"
+                      : "bg-yellow-50 border-yellow-500 text-yellow-700 hover:bg-yellow-100"
+                  }`}
+                >
+                  {isWithdrawing ? (
+                    <Loader2 className="w-4 h-4 animate-spin mx-auto" />
+                  ) : (
+                    "Withdraw"
+                  )}
+                </button>
+              </div>
+            </div>
+
             {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-              <StatCard
-                icon={<Target className="w-6 h-6" />}
-                label="Rooms Played"
-                value={participantStats.totalRoomsParticipated}
-                isDark={isDark}
-              />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <StatCard
                 icon={<Trophy className="w-6 h-6 text-green-500" />}
-                label="Wins"
-                value={participantStats.wins}
+                label="Total Wins"
+                value={userHistory.totalWins}
                 isDark={isDark}
                 color="green"
               />
               <StatCard
                 icon={<Target className="w-6 h-6 text-red-500" />}
                 label="Times Dethroned"
-                value={participantStats.dethronements}
+                value={userHistory.totalLosses}
                 isDark={isDark}
                 color="red"
               />
               <StatCard
-                icon={<TrendingUp className="w-6 h-6 text-blue-500" />}
-                label="Currently In"
-                value={participantStats.currentlyIn}
+                icon={<Wallet className="w-6 h-6 text-blue-500" />}
+                label="Total Withdrawals"
+                value={userHistory.totalWithdrawals}
                 isDark={isDark}
                 color="blue"
-              />
-              <StatCard
-                icon={<Crown className="w-6 h-6 text-yellow-500" />}
-                label="Total Winnings"
-                value={`${formatUSDC(participantStats.totalWinnings)} USDC`}
-                isDark={isDark}
-                color="yellow"
               />
             </div>
 
             {/* Win History */}
-            {participantStats.winHistory.length > 0 && (
+            {userHistory.wins.length > 0 && (
               <div>
                 <h2
                   className={`text-2xl font-bold mb-4 ${
@@ -179,20 +270,15 @@ export default function Profile() {
                   Win History
                 </h2>
                 <div className="space-y-3">
-                  {participantStats.winHistory.map((room: any) => (
-                    <RoomHistoryCard
-                      key={room.id}
-                      room={room}
-                      type="win"
-                      isDark={isDark}
-                    />
+                  {userHistory.wins.map((win, index) => (
+                    <WinCard key={`win-${win.tx_hash}-${index}`} win={win} isDark={isDark} />
                   ))}
                 </div>
               </div>
             )}
 
             {/* Loss History */}
-            {participantStats.lossHistory.length > 0 && (
+            {userHistory.losses.length > 0 && (
               <div>
                 <h2
                   className={`text-2xl font-bold mb-4 ${
@@ -202,33 +288,28 @@ export default function Profile() {
                   Dethronement History
                 </h2>
                 <div className="space-y-3">
-                  {participantStats.lossHistory.map((dethronement: any, index: number) => (
-                    <DethronementCard
-                      key={`${dethronement.room_id}-${index}`}
-                      dethronement={dethronement}
-                      isDark={isDark}
-                    />
+                  {userHistory.losses.map((loss, index) => (
+                    <LossCard key={`loss-${loss.tx_hash}-${index}`} loss={loss} isDark={isDark} />
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Active Rooms */}
-            {participantStats.activeRooms.length > 0 && (
+            {/* Withdrawal History */}
+            {userHistory.withdrawals.length > 0 && (
               <div>
                 <h2
                   className={`text-2xl font-bold mb-4 ${
                     isDark ? "text-white" : "text-black"
                   }`}
                 >
-                  Currently Playing
+                  Withdrawal History
                 </h2>
                 <div className="space-y-3">
-                  {participantStats.activeRooms.map((room: any) => (
-                    <RoomHistoryCard
-                      key={room.id}
-                      room={room}
-                      type="active"
+                  {userHistory.withdrawals.map((withdrawal, index) => (
+                    <WithdrawalCard
+                      key={`withdrawal-${withdrawal.tx_hash}-${index}`}
+                      withdrawal={withdrawal}
                       isDark={isDark}
                     />
                   ))}
@@ -238,7 +319,7 @@ export default function Profile() {
           </div>
         )}
 
-        {/* Creator Stats */}
+        {/* Creator Stats Tab */}
         {tab === "creator" && creatorStats && (
           <div className="space-y-6">
             {/* Summary Cards */}
@@ -251,7 +332,7 @@ export default function Profile() {
               />
               <StatCard
                 icon={<TrendingUp className="w-6 h-6 text-green-500" />}
-                label="Active"
+                label="Active Rooms"
                 value={creatorStats.activeRooms}
                 isDark={isDark}
                 color="green"
@@ -272,7 +353,7 @@ export default function Profile() {
               />
             </div>
 
-            {/* Room History */}
+            {/* Created Rooms */}
             <div>
               <h2
                 className={`text-2xl font-bold mb-4 ${
@@ -289,13 +370,49 @@ export default function Profile() {
             </div>
           </div>
         )}
+
+        {/* Full History Tab */}
+        {tab === "history" && userHistory && (
+          <div className="space-y-6">
+            <h2
+              className={`text-2xl font-bold mb-4 ${
+                isDark ? "text-white" : "text-black"
+              }`}
+            >
+              Complete History
+            </h2>
+            
+            {/* All events combined */}
+            <div className="space-y-3">
+              {[...userHistory.wins, ...userHistory.losses, ...userHistory.withdrawals]
+                .sort((a, b) => new Date(b.block_time).getTime() - new Date(a.block_time).getTime())
+                .map((event, index) => {
+                  if ('winner' in event) {
+                    return <WinCard key={`win-${index}`} win={event as UserWin} isDark={isDark} />;
+                  } else if ('old_king' in event) {
+                    return <LossCard key={`loss-${index}`} loss={event as UserLoss} isDark={isDark} />;
+                  } else {
+                    return <WithdrawalCard key={`withdrawal-${index}`} withdrawal={event as UserWithdrawal} isDark={isDark} />;
+                  }
+                })}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
 // Helper Components
-function StatCard({ icon, label, value, isDark, color }: any) {
+interface StatCardProps {
+  icon: React.ReactNode;
+  label: string;
+  value: number | string;
+  isDark: boolean;
+  color?: "green" | "blue" | "yellow" | "red";
+}
+
+function StatCard({ icon, label, value, isDark, color }: StatCardProps) {
   const colorClass =
     color === "green"
       ? "border-green-600"
@@ -330,75 +447,65 @@ function StatCard({ icon, label, value, isDark, color }: any) {
   );
 }
 
-function RoomHistoryCard({ room, type, isDark }: any) {
-  const isActive = type === "active";
-  const isWin = type === "win";
+interface WinCardProps {
+  win: UserWin;
+  isDark: boolean;
+}
 
+function WinCard({ win, isDark }: WinCardProps) {
   return (
     <div
       className={`${
         isDark ? "bg-gray-900" : "bg-gray-50"
       } rounded-lg border-2 ${
-        isDark ? "border-gray-700" : "border-gray-300"
+        isDark ? "border-green-700" : "border-green-300"
       } p-4 flex justify-between items-center`}
     >
       <div>
         <p className={`font-bold ${isDark ? "text-white" : "text-black"}`}>
-          Room #{room.id}
+          Room #{win.room_id}
         </p>
         <p className={`text-sm ${isDark ? "text-gray-400" : "text-gray-600"}`}>
-          {isActive
-            ? "Currently Playing"
-            : `Total Pot: ${formatUSDC(room.total_pot)} USDC`}
+          {new Date(win.block_time).toLocaleString()}
         </p>
       </div>
-      {isWin && (
-        <div className="text-right">
-          <p className="text-green-500 font-bold">
-            +{formatUSDC(room.payout)} USDC
-          </p>
-          <p
-            className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}
-          >
-            Won
-          </p>
-        </div>
-      )}
-      {isActive && (
-        <span
-          className={`px-3 py-1 rounded-full text-sm font-semibold ${
-            isDark
-              ? "bg-blue-900/20 text-blue-400"
-              : "bg-blue-100 text-blue-700"
-          }`}
-        >
-          Active
-        </span>
-      )}
+      <div className="text-right">
+        <p className="text-green-500 font-bold">
+          +{formatUSDC(win.payout)} USDC
+        </p>
+        <p className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}>
+          Won
+        </p>
+      </div>
     </div>
   );
 }
 
-function DethronementCard({ dethronement, isDark }: any) {
+interface LossCardProps {
+  loss: UserLoss;
+  isDark: boolean;
+}
+
+function LossCard({ loss, isDark }: LossCardProps) {
   return (
     <div
       className={`${
         isDark ? "bg-gray-900" : "bg-gray-50"
       } rounded-lg border-2 ${
-        isDark ? "border-gray-700" : "border-gray-300"
+        isDark ? "border-red-700" : "border-red-300"
       } p-4 flex justify-between items-center`}
     >
       <div>
         <p className={`font-bold ${isDark ? "text-white" : "text-black"}`}>
-          Room #{dethronement.room_id}
+          Room #{loss.room_id}
         </p>
         <p className={`text-sm ${isDark ? "text-gray-400" : "text-gray-600"}`}>
-          {dethronement.finalized ? 'Finalized' : 'In Progress'}
+          {new Date(loss.block_time).toLocaleString()}
         </p>
       </div>
       <div className="text-right">
         <p className="text-red-500 font-bold">
-          -{formatUSDC(dethronement.loss)} USDC
+          -{formatUSDC(loss.loss)} USDC
         </p>
         <p className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}>
           Dethroned
@@ -408,30 +515,97 @@ function DethronementCard({ dethronement, isDark }: any) {
   );
 }
 
-function CreatorRoomCard({ room, isDark }: any) {
+interface WithdrawalCardProps {
+  withdrawal: UserWithdrawal;
+  isDark: boolean;
+}
+
+function WithdrawalCard({ withdrawal, isDark }: WithdrawalCardProps) {
+  return (
+    <div
+      className={`${
+        isDark ? "bg-gray-900" : "bg-gray-50"
+      } rounded-lg border-2 ${
+        isDark ? "border-blue-700" : "border-blue-300"
+      } p-4 flex justify-between items-center`}
+    >
+      <div>
+        <p className={`font-bold ${isDark ? "text-white" : "text-black"}`}>
+          Withdrawal
+        </p>
+        <p className={`text-sm ${isDark ? "text-gray-400" : "text-gray-600"}`}>
+          {new Date(withdrawal.block_time).toLocaleString()}
+        </p>
+      </div>
+      <div className="text-right">
+        <p className="text-blue-500 font-bold">
+          {formatUSDC(withdrawal.amount)} USDC
+        </p>
+        <p className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}>
+          Claimed
+        </p>
+      </div>
+    </div>
+  );
+}
+
+interface CreatorRoomCardProps {
+  room: any;
+  isDark: boolean;
+}
+
+function CreatorRoomCard({ room, isDark }: CreatorRoomCardProps) {
+  const getRoomTypeColor = (roomType: number) => {
+    switch (roomType) {
+      case 0: return isDark ? "text-blue-400" : "text-blue-600";
+      case 1: return isDark ? "text-purple-400" : "text-purple-600";
+      case 2: return isDark ? "text-red-400" : "text-red-600";
+      default: return isDark ? "text-gray-400" : "text-gray-600";
+    }
+  };
+
+  const getRoomTypeName = (roomType: number) => {
+    switch (roomType) {
+      case 0: return "Casual";
+      case 1: return "Degen";
+      case 2: return "High Roller";
+      default: return "Unknown";
+    }
+  };
+
   return (
     <div
       className={`${
         isDark ? "bg-gray-900" : "bg-gray-50"
       } rounded-lg border-2 ${
         isDark ? "border-gray-700" : "border-gray-300"
-      } p-4 flex justify-between items-center`}
+      } p-4`}
     >
-      <div>
-        <p className={`font-bold ${isDark ? "text-white" : "text-black"}`}>
-          Room #{room.id}
-        </p>
-        <p className={`text-sm ${isDark ? "text-gray-400" : "text-gray-600"}`}>
-          Total Pot: {formatUSDC(room.total_pot)} USDC
-        </p>
-      </div>
-      <div className="text-right">
-        <p className="text-yellow-500 font-bold">
-          +{formatUSDC(room.rake_earned || "0")} USDC
-        </p>
-        <p className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}>
-          Rake
-        </p>
+      <div className="flex justify-between items-center">
+        <div>
+          <div className="flex items-center gap-2">
+            <p className={`font-bold ${isDark ? "text-white" : "text-black"}`}>
+              Room #{room.id}
+            </p>
+            <span className={`text-sm font-semibold ${getRoomTypeColor(room.roomType)}`}>
+              {getRoomTypeName(room.roomType)}
+            </span>
+          </div>
+          <p className={`text-sm ${isDark ? "text-gray-400" : "text-gray-600"}`}>
+            Total Pot: {formatUSDC(room.totalPot)} USDC
+          </p>
+          <p className={`text-xs ${isDark ? "text-gray-500" : "text-gray-500"}`}>
+            {room.state}
+          </p>
+        </div>
+        <div className="text-right">
+          <p className="text-yellow-500 font-bold">
+            +{formatUSDC(room.rake_earned)} USDC
+          </p>
+          <p className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}>
+            Rake Earned
+          </p>
+        </div>
       </div>
     </div>
   );

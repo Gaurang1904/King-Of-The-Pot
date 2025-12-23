@@ -1,5 +1,5 @@
-import { redis } from '../../lib/redis';
-import { pool } from '../../lib/db';
+import { redis } from "../../lib/redis";
+import { pool } from "../../lib/db";
 
 /**
  * NewKing(uint256 indexed roomId, address indexed king, uint256 bid, uint256 expiryTime)
@@ -7,12 +7,7 @@ import { pool } from '../../lib/db';
 export async function handleNewKing(log: any) {
   const { roomId, king, bid, expiryTime } = log.args;
 
-  const {
-    transactionHash,
-    logIndex,
-    blockNumber,
-    blockTimestamp,
-  } = log;
+  const { transactionHash, logIndex, blockNumber, blockTimestamp } = log;
 
   const roomIdStr = roomId.toString();
 
@@ -50,39 +45,33 @@ export async function handleNewKing(log: any) {
    * 2️⃣ UPDATE REDIS ROOM STATE WITH TOTAL POT
    * --------------------------- */
   const roomData = await redis.get(`room:${roomIdStr}`);
-  if (roomData) {
-    const room = JSON.parse(roomData);
-    
-    // Calculate totalPot
-    const currentPot = BigInt(room.totalPot || '0');
-    const newBid = BigInt(bid.toString());
-    
-    // Add the new bid to totalPot
-    // Note: When king is dethroned, the refund will be subtracted by kingDethroned handler
-    room.totalPot = (currentPot + newBid).toString();
-    
-    // Update room state
-    room.state = 'ACTIVE';
-    room.currentKing = king.toLowerCase();
-    room.currentBid = bid.toString();
-    room.expiryTime = Number(expiryTime) * 1000;
+if (roomData) {
+  const room = JSON.parse(roomData);
 
-    await redis.set(`room:${roomIdStr}`, JSON.stringify(room));
-  }
+  const currentPot = BigInt(room.totalPot || "0");
+  const newBid = BigInt(bid.toString());
+
+  room.totalPot = (currentPot + newBid).toString();
+  room.state = "ACTIVE";
+  room.currentKing = king.toLowerCase();
+  room.currentBid = bid.toString();
+  room.expiryTime = Number(expiryTime) * 1000;
+
+  await redis.set(`room:${roomIdStr}`, JSON.stringify(room));
 
   /* ---------------------------
    * 3️⃣ PUBLISH REALTIME UPDATE
    * --------------------------- */
-  const payload = {
-    type: 'NEW_KING',
+  await redis.publish(`room:${roomIdStr}`, JSON.stringify({
+    type: "NEW_KING",
     roomId: roomIdStr,
     king: king.toLowerCase(),
     bid: bid.toString(),
+    totalPot: room.totalPot,
     expiryTime: expiryTime.toString(),
     txHash: transactionHash,
-  };
+  }));
+}
 
-  await redis.publish(`room:${roomIdStr}`, JSON.stringify(payload));
-
-  console.log(`[Indexer] New king in room ${roomIdStr}: ${king} with bid ${bid}`);
+console.log(`[Indexer] New king in room ${roomIdStr}: ${king} with bid ${bid}`);
 }

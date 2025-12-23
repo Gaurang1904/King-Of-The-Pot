@@ -1,17 +1,22 @@
 import { Crown, Clock, TrendingUp, Loader2 } from "lucide-react";
+import { memo } from "react";
 import { useEffect, useState } from "react";
 import {
   useAccount,
   useWriteContract,
   useWaitForTransactionReceipt,
   useReadContract,
-  useBlockNumber,
 } from "wagmi";
 import { useTheme } from "../context/ThemeContext";
-import { UIRoom } from "../types";
-import { CONTRACT_ADDRESS, USDC_ADDRESS, BLOCK_TIME } from "../config/wagmi";
+import { UIRoom, RoomState } from "../types";
+import { CONTRACT_ADDRESS, USDC_ADDRESS } from "../config/wagmi";
 import { POT_GAME_ABI, ERC20_ABI } from "../config/abis";
-import { formatAddress, parseUSDC } from "../config/utils";
+import {
+  formatAddress,
+  parseUSDC,
+  formatTimeRemaining,
+  formatUSDC,
+} from "../config/utils";
 import { useRoomSocket } from "../Hooks/useRoomSocket";
 
 interface RoomCardProps {
@@ -20,9 +25,9 @@ interface RoomCardProps {
   onRefresh?: () => void;
 }
 
-const FALLBACK_BLOCKS = 43200;
+const FINALIZE_GRACE_PERIOD = 3600;
 
-export default function RoomCard({
+function RoomCard({
   room,
   isFinalized = false,
   onRefresh,
@@ -34,15 +39,23 @@ export default function RoomCard({
   const [bidAmount, setBidAmount] = useState<string>("");
   const [showBidInput, setShowBidInput] = useState(false);
   const [localRoom, setLocalRoom] = useState(room);
-  const [blocksLeft, setBlocksLeft] = useState<number>(0);
-
-  const { data: currentBlock } = useBlockNumber({ watch: true });
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
   const { data: minBid } = useReadContract({
     address: CONTRACT_ADDRESS,
     abi: POT_GAME_ABI,
     functionName: "getMinNextBid",
     args: [BigInt(room.id)],
+  });
+
+  const { data: timeRemainingContract } = useReadContract({
+    address: CONTRACT_ADDRESS,
+    abi: POT_GAME_ABI,
+    functionName: "getTimeRemaining",
+    args: [BigInt(room.id)],
+    query: {
+      refetchInterval: 1000,
+    },
   });
 
   const { data: allowance } = useReadContract({
@@ -57,9 +70,9 @@ export default function RoomCard({
     hash: approveHash,
   });
 
-  const { writeContract: overtake, data: overtakeHash } = useWriteContract();
-  const { isLoading: isOvertaking } = useWaitForTransactionReceipt({
-    hash: overtakeHash,
+  const { writeContract: placeBid, data: bidHash } = useWriteContract();
+  const { isLoading: isBidding } = useWaitForTransactionReceipt({
+    hash: bidHash,
   });
 
   const { writeContract: finalize, data: finalizeHash } = useWriteContract();
@@ -74,109 +87,106 @@ export default function RoomCard({
 
   useRoomSocket(room.id, (event) => {
     console.log(`Room ${room.id} received event:`, event);
-    if (event.type === "NEW_KING") {
+
+    if (event.type === "ROOM_STARTED") {
       setLocalRoom((prev) => ({
         ...prev,
-        currentKing: event.king,
-        currentBid: event.bid,
-        expiryBlock: event.expiryBlock,
-        started: true,
+        state: "ACTIVE",
+        stateNumber: RoomState.ACTIVE,
+        currentKing: event.firstPlayer,
+        expiryTime: Number(event.expiryTime) * 1000,
       }));
     }
 
-    if (event.type === "FINALIZED") {
+    if (event.type === "NEW_KING") {
       setLocalRoom((prev) => ({
         ...prev,
-        finalized: true,
+        state: "ACTIVE",
+        stateNumber: RoomState.ACTIVE,
+        currentKing: event.king,
+        currentBid: formatUSDC(event.bid),
+        totalPot: formatUSDC(event.totalPot || prev.totalPot), // Add this
+        expiryTime: Number(event.expiryTime) * 1000,
+      }));
+    }
+
+    if (event.type === "KING_DETHRONED") {
+      // totalPot update comes from backend already
+      setLocalRoom((prev) => ({
+        ...prev,
+        totalPot: formatUSDC(event.totalPot || prev.totalPot),
+      }));
+    }
+
+    if (event.type === "ROOM_FINALIZED") {
+      setLocalRoom((prev) => ({
+        ...prev,
+        state: "FINALIZED",
+        stateNumber: RoomState.FINALIZED,
+        winner: event.winner,
+        payout: event.payout,
+      }));
+    }
+
+    if (event.type === "ROOM_CANCELLED") {
+      setLocalRoom((prev) => ({
+        ...prev,
+        state: "CANCELLED",
+        stateNumber: RoomState.CANCELLED,
       }));
     }
   });
 
-  // Auto-hide bid input and clear amount after successful overtake
   useEffect(() => {
-    if (overtakeHash && !isOvertaking) {
+    if (bidHash && !isBidding) {
       setShowBidInput(false);
       setBidAmount("");
       setTimeout(() => onRefresh?.(), 2000);
     }
-  }, [overtakeHash, isOvertaking]);
+  }, [bidHash, isBidding, onRefresh]);
 
   useEffect(() => {
     if (cancelHash && !isCancelling) {
-      setTimeout(() => {
-        if (onRefresh) onRefresh();
-      }, 2000);
+      setTimeout(() => onRefresh?.(), 2000);
     }
   }, [cancelHash, isCancelling, onRefresh]);
 
   useEffect(() => {
-    if (!localRoom.expiryBlock || !currentBlock || localRoom.finalized) {
-      setTimeRemaining(localRoom.started ? "Ended" : "Not started");
-      setBlocksLeft(0);
-      return;
-    }
-
-    const expiryBlock = BigInt(localRoom.expiryBlock!);
-    const blocks = Number(expiryBlock - currentBlock);
-    setBlocksLeft(blocks);
-
-    if (blocks <= 0) {
+    if (localRoom.state === "CREATED") {
+      setTimeRemaining("Not started");
+      setSecondsLeft(0);
+    } else if (
+      localRoom.state === "FINALIZED" ||
+      localRoom.state === "CANCELLED"
+    ) {
       setTimeRemaining("Ended");
-      return;
+      setSecondsLeft(0);
+    } else if (timeRemainingContract !== undefined) {
+      const seconds = Number(timeRemainingContract);
+      setSecondsLeft(seconds);
+      setTimeRemaining(formatTimeRemaining(seconds));
     }
-
-    let secondsLeft = blocks * BLOCK_TIME;
-
-    const updateTimer = () => {
-      if (secondsLeft <= 0) {
-        setTimeRemaining("Ended");
-        return;
-      }
-
-      const hours = Math.floor(secondsLeft / 3600);
-      const minutes = Math.floor((secondsLeft % 3600) / 60);
-      const seconds = secondsLeft % 60;
-
-      if (hours > 0) {
-        setTimeRemaining(`${hours}h ${minutes}m ${seconds}s`);
-      } else if (minutes > 0) {
-        setTimeRemaining(`${minutes}m ${seconds}s`);
-      } else {
-        setTimeRemaining(`${seconds}s`);
-      }
-
-      secondsLeft--;
-    };
-
-    updateTimer();
-    const interval = setInterval(updateTimer, 1000);
-    return () => clearInterval(interval);
-  }, [
-    localRoom.expiryBlock,
-    currentBlock,
-    localRoom.finalized,
-    localRoom.started,
-  ]);
+  }, [timeRemainingContract, localRoom.state]);
 
   const getRoomTypeColor = () => {
     switch (localRoom.roomType) {
       case "casual":
-        return isDark ? "text-yellow-400" : "text-yellow-600";
+        return isDark ? "text-blue-400" : "text-blue-600";
       case "degen":
-        return isDark ? "text-red-400" : "text-red-700";
+        return isDark ? "text-purple-400" : "text-purple-700";
       case "high_roller":
-        return isDark ? "text-green-400" : "text-green-700";
+        return isDark ? "text-red-400" : "text-red-700";
     }
   };
 
   const getRoomTypeBorder = () => {
     switch (localRoom.roomType) {
       case "casual":
-        return isDark ? "border-yellow-600" : "border-yellow-400";
+        return isDark ? "border-blue-600" : "border-blue-400";
       case "degen":
-        return isDark ? "border-red-600" : "border-red-400";
+        return isDark ? "border-purple-600" : "border-purple-400";
       case "high_roller":
-        return isDark ? "border-green-600" : "border-green-400";
+        return isDark ? "border-red-600" : "border-red-400";
     }
   };
 
@@ -191,13 +201,13 @@ export default function RoomCard({
     });
   };
 
-  const handleOvertake = () => {
+  const handlePlaceBid = () => {
     if (!bidAmount || !address) return;
     const amount = parseUSDC(bidAmount);
-    overtake({
+    placeBid({
       address: CONTRACT_ADDRESS,
       abi: POT_GAME_ABI,
-      functionName: "overtake",
+      functionName: "placeBid",
       args: [BigInt(room.id), amount],
     });
   };
@@ -224,18 +234,19 @@ export default function RoomCard({
   const isWinner =
     address?.toLowerCase() === localRoom.currentKing?.toLowerCase();
 
-  const blocksSinceExpiry =
-    currentBlock && localRoom.expiryBlock
-      ? Number(currentBlock - BigInt(localRoom.expiryBlock))
-      : 0;
-  const is24HoursPassed = blocksSinceExpiry >= FALLBACK_BLOCKS;
+  const gameEnded = secondsLeft === 0 && localRoom.state === "ACTIVE";
+  const timeSinceExpiry = localRoom.expiryTime
+    ? Math.floor((Date.now() - localRoom.expiryTime) / 1000)
+    : 0;
+  const isInGracePeriod = timeSinceExpiry < FINALIZE_GRACE_PERIOD;
 
-  const gameEnded =
-    timeRemaining === "Ended" && localRoom.started && !localRoom.finalized;
-  const canFinalizeAsWinner = gameEnded && isWinner && !is24HoursPassed;
-  const canFinalizeAsAnyone = gameEnded && is24HoursPassed;
-  const canOvertake = !localRoom.finalized && !isCreator;
-  const canCancel = !localRoom.started && !localRoom.finalized && isCreator;
+  const canFinalizeAsWinner = gameEnded && isWinner && isInGracePeriod;
+  const canFinalizeAsAnyone = gameEnded && !isInGracePeriod;
+  const canPlaceBid =
+    (localRoom.state === "CREATED" || localRoom.state === "ACTIVE") &&
+    !gameEnded &&
+    !isCreator;
+  const canCancel = localRoom.state === "CREATED" && isCreator;
 
   const bidAmountBigInt = bidAmount ? parseUSDC(bidAmount) : BigInt(0);
   const hasAllowance = allowance && allowance >= bidAmountBigInt;
@@ -249,7 +260,7 @@ export default function RoomCard({
       <div className="flex justify-between items-start">
         <div>
           <h3 className={`text-lg font-bold uppercase ${getRoomTypeColor()}`}>
-            {localRoom.roomType.replace("_", " ")}
+            {localRoom.roomTypeName}
           </h3>
           <p
             className={`text-xs mt-1 ${
@@ -268,9 +279,9 @@ export default function RoomCard({
         >
           <Clock
             className={`w-4 h-4 ${
-              timeRemaining === "Ended"
+              timeRemaining === "Expired" || timeRemaining === "Ended"
                 ? "text-red-500"
-                : blocksLeft < 30
+                : secondsLeft < 60
                 ? "text-orange-500 animate-pulse"
                 : isDark
                 ? "text-green-400"
@@ -279,7 +290,7 @@ export default function RoomCard({
           />
           <span
             className={`text-sm font-mono font-semibold ${
-              timeRemaining === "Ended"
+              timeRemaining === "Expired" || timeRemaining === "Ended"
                 ? "text-red-500"
                 : isDark
                 ? "text-white"
@@ -341,7 +352,7 @@ export default function RoomCard({
         )}
       </div>
 
-      {showBidInput && canOvertake && (
+      {showBidInput && canPlaceBid && (
         <div className="space-y-2">
           <input
             type="number"
@@ -376,15 +387,15 @@ export default function RoomCard({
               </button>
             )}
             <button
-              onClick={handleOvertake}
-              disabled={!hasAllowance || isOvertaking || !bidAmount}
+              onClick={handlePlaceBid}
+              disabled={!hasAllowance || isBidding || !bidAmount}
               className={`flex-1 py-2 rounded-lg font-semibold border-2 transition-all disabled:opacity-50 ${
                 isDark
                   ? "bg-red-900/20 border-red-600 text-red-400"
                   : "bg-red-50 border-red-500 text-red-700"
               }`}
             >
-              {isOvertaking ? (
+              {isBidding ? (
                 <Loader2 className="w-4 h-4 animate-spin mx-auto" />
               ) : (
                 "Confirm"
@@ -394,65 +405,68 @@ export default function RoomCard({
         </div>
       )}
 
-      {!isFinalized && !localRoom.finalized && !showBidInput && (
-        <>
-          {canCancel && (
-            <button
-              onClick={handleCancel}
-              disabled={isCancelling}
-              className={`w-full py-3 rounded-lg font-semibold border-2 transition-all disabled:opacity-50 ${
-                isDark
-                  ? "bg-yellow-900/20 border-yellow-600 text-yellow-400 hover:bg-yellow-900/40"
-                  : "bg-yellow-50 border-yellow-500 text-yellow-700 hover:bg-yellow-100"
-              }`}
-            >
-              {isCancelling ? (
-                <Loader2 className="w-4 h-4 animate-spin mx-auto" />
-              ) : (
-                "Cancel Room"
-              )}
-            </button>
-          )}
+      {!isFinalized &&
+        localRoom.state !== "FINALIZED" &&
+        localRoom.state !== "CANCELLED" &&
+        !showBidInput && (
+          <>
+            {canCancel && (
+              <button
+                onClick={handleCancel}
+                disabled={isCancelling}
+                className={`w-full py-3 rounded-lg font-semibold border-2 transition-all disabled:opacity-50 ${
+                  isDark
+                    ? "bg-yellow-900/20 border-yellow-600 text-yellow-400 hover:bg-yellow-900/40"
+                    : "bg-yellow-50 border-yellow-500 text-yellow-700 hover:bg-yellow-100"
+                }`}
+              >
+                {isCancelling ? (
+                  <Loader2 className="w-4 h-4 animate-spin mx-auto" />
+                ) : (
+                  "Cancel Room"
+                )}
+              </button>
+            )}
 
-          {canOvertake && (
-            <button
-              onClick={() => setShowBidInput(true)}
-              disabled={!isConnected}
-              className={`w-full py-3 rounded-lg font-semibold border-2 transition-all disabled:opacity-50 ${
-                isDark
-                  ? "bg-red-900/20 border-red-600 text-red-400 hover:bg-red-900/40"
-                  : "bg-red-50 border-red-500 text-red-700 hover:bg-red-100"
-              }`}
-            >
-              {localRoom.started || localRoom.currentKing
-                ? "Overtake"
-                : "Start Game"}
-            </button>
-          )}
+            {canPlaceBid && (
+              <button
+                onClick={() => setShowBidInput(true)}
+                disabled={!isConnected}
+                className={`w-full py-3 rounded-lg font-semibold border-2 transition-all disabled:opacity-50 ${
+                  isDark
+                    ? "bg-red-900/20 border-red-600 text-red-400 hover:bg-red-900/40"
+                    : "bg-red-50 border-red-500 text-red-700 hover:bg-red-100"
+                }`}
+              >
+                {localRoom.state === "CREATED" ? "Start Game" : "Place Bid"}
+              </button>
+            )}
 
-          {(canFinalizeAsWinner || canFinalizeAsAnyone) && (
-            <button
-              onClick={handleFinalize}
-              disabled={isFinalizing}
-              className={`w-full py-3 rounded-lg font-semibold border-2 transition-all ${
-                isDark
-                  ? "bg-green-900/20 border-green-600 text-green-400 hover:bg-green-900/40"
-                  : "bg-green-50 border-green-500 text-green-700 hover:bg-green-100"
-              }`}
-            >
-              {isFinalizing ? (
-                <Loader2 className="w-4 h-4 animate-spin mx-auto" />
-              ) : is24HoursPassed ? (
-                "Finalize & Earn Reward"
-              ) : (
-                "Finalize & Claim"
-              )}
-            </button>
-          )}
-        </>
-      )}
+            {(canFinalizeAsWinner || canFinalizeAsAnyone) && (
+              <button
+                onClick={handleFinalize}
+                disabled={isFinalizing}
+                className={`w-full py-3 rounded-lg font-semibold border-2 transition-all ${
+                  isDark
+                    ? "bg-green-900/20 border-green-600 text-green-400 hover:bg-green-900/40"
+                    : "bg-green-50 border-green-500 text-green-700 hover:bg-green-100"
+                }`}
+              >
+                {isFinalizing ? (
+                  <Loader2 className="w-4 h-4 animate-spin mx-auto" />
+                ) : !isInGracePeriod ? (
+                  "Finalize & Earn Reward"
+                ) : (
+                  "Finalize & Claim"
+                )}
+              </button>
+            )}
+          </>
+        )}
 
-      {(isFinalized || localRoom.finalized) && (
+      {(isFinalized ||
+        localRoom.state === "FINALIZED" ||
+        localRoom.state === "CANCELLED") && (
         <div
           className={`w-full py-3 rounded-lg font-semibold text-center border-2 ${
             isDark
@@ -460,9 +474,11 @@ export default function RoomCard({
               : "border-gray-300 bg-gray-100 text-gray-600"
           }`}
         >
-          Finalized
+          {localRoom.state === "CANCELLED" ? "Cancelled" : "Finalized"}
         </div>
       )}
     </div>
   );
+  
 }
+export default memo(RoomCard);  

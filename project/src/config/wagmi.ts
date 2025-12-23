@@ -5,14 +5,14 @@ import { injected } from "wagmi/connectors";
 export const config = createConfig({
   chains: [baseSepolia],
   connectors: [
-    injected(), // Only use injected (MetaMask)
+    injected(), 
   ],
   transports: {
     [baseSepolia.id]: http(),
   },
 });
 
-export const CONTRACT_ADDRESS = '0x8edd3b3b2c31EDE2dF76CF81B9F03B9447c2297A' as const;
-export const USDC_ADDRESS = '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as const;
+export const CONTRACT_ADDRESS = '0x65953B9F387A26E942847C8e6399Df2F839f2312' as const;
+export const USDC_ADDRESS = '0xccE515D980342D4fC62f8601721E495ba637C395' as const;
 
 export const BLOCK_TIME = 2;

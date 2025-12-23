@@ -50,11 +50,11 @@ export async function handleKingDethroned(log: any) {
     );
   } catch (err) {
     console.error('[Indexer] KingDethroned DB insert failed:', err);
-    return; // Don't publish if DB insert fails
+    return;
   }
 
   /* ---------------------------
-   * 2️⃣ UPDATE REDIS ROOM STATE AND WITHDRAWAL
+   * 2️⃣ UPDATE REDIS ROOM STATE ONLY
    * --------------------------- */
   try {
     // Update room totalPot (subtract refund)
@@ -71,11 +71,9 @@ export async function handleKingDethroned(log: any) {
       await redis.set(`room:${roomIdStr}`, JSON.stringify(room));
     }
 
-    // Update withdrawal balance for old king
-    const oldKingAddr = oldKing.toLowerCase();
-    const currentWithdrawal = await redis.get(`withdrawal:${oldKingAddr}`);
-    const newWithdrawal = BigInt(currentWithdrawal || '0') + BigInt(refund.toString());
-    await redis.set(`withdrawal:${oldKingAddr}`, newWithdrawal.toString());
+    // ❌ REMOVED: Withdrawal update - handled by WithdrawalQueued event
+    // The contract emits WithdrawalQueued separately, so updating here causes double-counting
+
   } catch (err) {
     console.error('[Indexer] Redis update failed:', err);
   }

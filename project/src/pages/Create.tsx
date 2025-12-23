@@ -16,25 +16,31 @@ const ROOM_CONFIGS = {
     label: 'Casual',
     description: 'Low stakes, perfect for beginners',
     seedAmount: '10',
+    creationFee: '1',
     stepPercentage: 15,
-    timerBlocks: 150,
-    color: 'border-yellow-600',
+    timerDuration: '5 minutes',
+    maxBid: '1,000',
+    color: 'border-blue-600',
   },
   degen: {
     label: 'Degen',
     description: 'Medium stakes, faster pace',
-    seedAmount: '20',
+    seedAmount: '25',
+    creationFee: '1',
     stepPercentage: 20,
-    timerBlocks: 90,
-    color: 'border-red-600',
+    timerDuration: '5 minutes',
+    maxBid: '5,000',
+    color: 'border-purple-600',
   },
   high_roller: {
     label: 'High Roller',
     description: 'High stakes, winner takes all',
     seedAmount: '100',
+    creationFee: '1',
     stepPercentage: 15,
-    timerBlocks: 150,
-    color: 'border-green-600',
+    timerDuration: '5 minutes',
+    maxBid: '50,000',
+    color: 'border-red-600',
   },
 };
 
@@ -43,27 +49,23 @@ export default function Create({ onNavigate }: CreateProps) {
   const isDark = theme === 'dark';
   const { address, isConnected } = useAccount();
   const [selectedType, setSelectedType] = useState<RoomType>('casual');
-  const [step, setStep] = useState<'approve' | 'create'>('approve');
   const [success, setSuccess] = useState(false);
 
   const config = ROOM_CONFIGS[selectedType];
-  const seedAmount = parseUSDC(config.seedAmount);
+  const totalRequired = parseUSDC((parseFloat(config.seedAmount) + parseFloat(config.creationFee)).toString());
 
-  // Check current allowance
-  const { data: allowance } = useReadContract({
+  const { data: allowance, refetch: refetchAllowance } = useReadContract({
     address: USDC_ADDRESS,
     abi: ERC20_ABI,
     functionName: 'allowance',
     args: address ? [address, CONTRACT_ADDRESS] : undefined,
   });
 
-  // Approve USDC
   const { writeContract: approve, data: approveHash } = useWriteContract();
-  const { isLoading: isApproving } = useWaitForTransactionReceipt({
+  const { isLoading: isApproving, isSuccess: isApproveSuccess } = useWaitForTransactionReceipt({
     hash: approveHash,
   });
 
-  // Create Room
   const { writeContract: createRoom, data: createHash } = useWriteContract();
   const { isLoading: isCreating } = useWaitForTransactionReceipt({
     hash: createHash,
@@ -76,17 +78,16 @@ export default function Create({ onNavigate }: CreateProps) {
       address: USDC_ADDRESS,
       abi: ERC20_ABI,
       functionName: 'approve',
-      args: [CONTRACT_ADDRESS, seedAmount],
+      args: [CONTRACT_ADDRESS, totalRequired],
     });
   };
 
   const handleCreate = async () => {
     if (!address) return;
 
-    const hasAllowance = allowance && allowance >= seedAmount;
+    const hasAllowance = allowance && allowance >= totalRequired;
     
     if (!hasAllowance) {
-      setStep('approve');
       return;
     }
 
@@ -98,14 +99,16 @@ export default function Create({ onNavigate }: CreateProps) {
     });
   };
 
-  // Success handling
+  if (isApproveSuccess) {
+    refetchAllowance();
+  }
+
   if (createHash && !isCreating && !success) {
     setSuccess(true);
     setTimeout(() => onNavigate('explore'), 2000);
   }
 
-  // Check if approved
-  const isApproved = allowance && allowance >= seedAmount;
+  const isApproved = allowance && allowance >= totalRequired;
 
   return (
     <div className={`min-h-[calc(100vh-4rem)] ${isDark ? 'bg-black' : 'bg-white'} py-12 px-4`}>
@@ -160,29 +163,37 @@ export default function Create({ onNavigate }: CreateProps) {
                 </div>
 
                 <div className="space-y-1">
+                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Creation Fee</p>
+                  <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>{config.creationFee} USDC</p>
+                </div>
+
+                <div className="space-y-1">
                   <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Step Percentage</p>
                   <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>{config.stepPercentage}%</p>
                 </div>
 
                 <div className="space-y-1">
-                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Timer (Blocks)</p>
-                  <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>
-                    {config.timerBlocks}
-                  </p>
+                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Timer Duration</p>
+                  <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>{config.timerDuration}</p>
                 </div>
 
                 <div className="space-y-1">
-                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>~Duration</p>
+                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Max Bid</p>
+                  <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>{config.maxBid} USDC</p>
+                </div>
+
+                <div className="space-y-1">
+                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Total Cost</p>
                   <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>
-                    {Math.floor((config.timerBlocks * 2) / 60)}min
+                    {(parseFloat(config.seedAmount) + parseFloat(config.creationFee)).toFixed(1)} USDC
                   </p>
                 </div>
               </div>
 
               <div className={`pt-4 border-t ${isDark ? 'border-gray-700' : 'border-gray-300'}`}>
                 <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-                  Each bid must be at least {config.stepPercentage}% higher than the current pot.
-                  The timer resets to {config.timerBlocks} blocks with each new bid.
+                  Each bid must be at least {config.stepPercentage}% higher than the current bid.
+                  The timer resets to {config.timerDuration} with each new bid.
                 </p>
               </div>
             </div>
@@ -203,7 +214,7 @@ export default function Create({ onNavigate }: CreateProps) {
                     <span>Approving USDC...</span>
                   </>
                 ) : (
-                  <span>Step 1: Approve USDC</span>
+                  <span>Step 1: Approve {(parseFloat(config.seedAmount) + parseFloat(config.creationFee)).toFixed(1)} USDC</span>
                 )}
               </button>
             )}

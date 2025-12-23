@@ -28,7 +28,6 @@ app.get("/rooms/active", async (_, res) => {
       })
     );
 
-    // Filter out nulls and format dates
     const formattedRooms = rooms.filter(Boolean).map((room) => ({
       ...room,
       createdAt: new Date(room.createdAt).toISOString(),
@@ -43,15 +42,18 @@ app.get("/rooms/active", async (_, res) => {
 
 /* ---------------- FINALIZED ROOMS ---------------- */
 
-app.get("/rooms/finalized", async (_, res) => {
+app.get("/rooms/finalized", async (req, res) => {
   try {
-    // Get finalized room IDs from database
+    const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);
+    const offset = parseInt(req.query.offset as string) || 0;
+
     const result = await pool.query(
       `SELECT DISTINCT room_id, MAX(block_number) as block_number 
        FROM room_finalized_events 
        GROUP BY room_id 
        ORDER BY MAX(block_number) DESC 
-       LIMIT 50`
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
     );
 
     const roomIds = result.rows.map((row) => row.room_id);
@@ -63,7 +65,6 @@ app.get("/rooms/finalized", async (_, res) => {
 
         const room = JSON.parse(data);
 
-        // Get finalization details from database
         const finalizeData = await pool.query(
           `SELECT winner, payout, finalizer, finalizer_reward, block_time 
            FROM room_finalized_events 
@@ -99,14 +100,18 @@ app.get("/rooms/finalized", async (_, res) => {
 
 /* ---------------- CANCELLED ROOMS ---------------- */
 
-app.get("/rooms/cancelled", async (_, res) => {
+app.get("/rooms/cancelled", async (req, res) => {
   try {
+    const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);
+    const offset = parseInt(req.query.offset as string) || 0;
+
     const result = await pool.query(
       `SELECT DISTINCT room_id, MAX(block_number) as block_number 
        FROM room_cancelled_events 
        GROUP BY room_id 
        ORDER BY MAX(block_number) DESC 
-       LIMIT 50`
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
     );
 
     const roomIds = result.rows.map((row) => row.room_id);
@@ -118,7 +123,6 @@ app.get("/rooms/cancelled", async (_, res) => {
 
         const room = JSON.parse(data);
 
-        // Get cancellation details
         const cancelData = await pool.query(
           `SELECT creator, refund, block_time 
            FROM room_cancelled_events 
@@ -281,6 +285,137 @@ app.get("/users/:address/history", async (req, res) => {
   } catch (error) {
     console.error("Error fetching user history:", error);
     res.status(500).json({ error: "Failed to fetch user history" });
+  }
+});
+
+/* ---------------- USER CREATOR STATS ---------------- */
+
+app.get("/users/:address/creator-stats", async (req, res) => {
+  try {
+    const address = req.params.address.toLowerCase();
+
+    const [created, finalized] = await Promise.all([
+      pool.query(
+        `SELECT room_id FROM room_created_events WHERE LOWER(creator) = $1`,
+        [address]
+      ),
+      pool.query(
+        `SELECT rfe.room_id, rfe.payout
+         FROM room_finalized_events rfe
+         JOIN room_created_events rce ON rfe.room_id = rce.room_id
+         WHERE LOWER(rce.creator) = $1`,
+        [address]
+      ),
+    ]);
+
+    const roomIds = created.rows.map((r) => r.room_id);
+    const rooms = await Promise.all(
+      roomIds.map(async (id) => {
+        const data = await redis.get(`room:${id}`);
+        if (!data) return null;
+
+        const room = JSON.parse(data);
+
+        let rake_earned = "0";
+        const finalizedRoom = finalized.rows.find((r) => r.room_id === id);
+        if (finalizedRoom && room.totalPot) {
+          const totalPot = BigInt(room.totalPot);
+          const rakeAmount = (totalPot * 3n) / 100n;
+
+          const maxRewards: { [key: number]: bigint } = {
+            0: 50_000000n,
+            1: 100_000000n,
+            2: 500_000000n,
+          };
+
+          const cap = maxRewards[room.roomType] || 0n;
+          rake_earned = (rakeAmount > cap ? cap : rakeAmount).toString();
+        }
+
+        return {
+          id,
+          roomId: id,
+          totalPot: room.totalPot || "0",
+          state: room.state,
+          roomType: room.roomType,
+          creator: room.creator,
+          createdAt: room.createdAt,
+          rake_earned,
+        };
+      })
+    );
+
+    const activeRooms = rooms.filter((r) => r && r.state === "ACTIVE").length;
+    const finalizedRooms = finalized.rows.length;
+
+    const totalRakeEarned = rooms.filter(Boolean).reduce((sum, room) => {
+      if (!room) return sum;
+      return sum + BigInt(room.rake_earned || "0");
+    }, 0n);
+
+    res.json({
+      totalRoomsCreated: roomIds.length,
+      activeRooms,
+      finalizedRooms,
+      totalRakeEarned: totalRakeEarned.toString(),
+      rooms: rooms.filter(Boolean),
+    });
+  } catch (error) {
+    console.error("Error fetching creator stats:", error);
+    res.status(500).json({ error: "Failed to fetch creator stats" });
+  }
+});
+
+/* ---------------- USER PARTICIPANT STATS ---------------- */
+
+app.get("/users/:address/participant-stats", async (req, res) => {
+  try {
+    const address = req.params.address.toLowerCase();
+
+    const [wins, losses, activeRooms] = await Promise.all([
+      pool.query(
+        `SELECT room_id, payout FROM room_finalized_events WHERE LOWER(winner) = $1`,
+        [address]
+      ),
+      pool.query(
+        `SELECT room_id, loss FROM king_dethroned_events WHERE LOWER(old_king) = $1`,
+        [address]
+      ),
+      pool.query(
+        `SELECT nke.room_id 
+         FROM new_king_events nke
+         LEFT JOIN room_finalized_events rfe ON nke.room_id = rfe.room_id
+         WHERE LOWER(nke.king) = $1 AND rfe.room_id IS NULL
+         GROUP BY nke.room_id`,
+        [address]
+      ),
+    ]);
+
+    const totalWinnings = wins.rows.reduce(
+      (sum, row) => sum + BigInt(row.payout || "0"),
+      0n
+    );
+
+    const activeRoomDetails = await Promise.all(
+      activeRooms.rows.map(async (r) => {
+        const data = await redis.get(`room:${r.room_id}`);
+        return data ? { ...JSON.parse(data), id: r.room_id } : null;
+      })
+    );
+
+    res.json({
+      totalRoomsParticipated: wins.rows.length + losses.rows.length,
+      wins: wins.rows.length,
+      dethronements: losses.rows.length,
+      currentlyIn: activeRooms.rows.length,
+      totalWinnings: totalWinnings.toString(),
+      winHistory: wins.rows,
+      lossHistory: losses.rows,
+      activeRooms: activeRoomDetails.filter(Boolean),
+    });
+  } catch (error) {
+    console.error("Error fetching participant stats:", error);
+    res.status(500).json({ error: "Failed to fetch participant stats" });
   }
 });
 

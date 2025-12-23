@@ -13,10 +13,11 @@ export default function Explore() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'active' | 'finalized'>('active');
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     fetchRooms();
-  }, [filter]);
+  }, [filter, refreshKey]);
 
   const fetchRooms = async () => {
     try {
@@ -54,6 +55,10 @@ export default function Explore() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleRefresh = () => {
+    setRefreshKey(prev => prev + 1);
   };
 
   return (
@@ -110,7 +115,12 @@ export default function Explore() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {rooms.map((room) => (
-            <RoomCard key={room.id} room={room} isFinalized={filter === 'finalized'} />
+            <RoomCard 
+              key={room.id} 
+              room={room} 
+              isFinalized={filter === 'finalized'}
+              onRefresh={handleRefresh}
+            />
           ))}
         </div>
       </div>

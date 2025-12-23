@@ -16,10 +16,10 @@ contract DeployScript is Script {
         MockUSDC usdc = new MockUSDC();
         console.log("MockUSDC deployed to:", address(usdc));
         
-        // Mint 1M USDC to deployer
+        // Mint 1M USDC to deployer for testing
         usdc.mint(msg.sender, 1_000_000e6);
         
-        // Deploy Game
+        // Deploy PotGame
         PotGame game = new PotGame(protocolWallet, address(usdc));
         console.log("PotGame deployed to:", address(game));
         

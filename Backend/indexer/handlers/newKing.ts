@@ -1,51 +1,88 @@
-import { redis } from "../../lib/redis";
-import { pool } from '../../lib/db'; 
+import { redis } from '../../lib/redis';
+import { pool } from '../../lib/db';
 
+/**
+ * NewKing(uint256 indexed roomId, address indexed king, uint256 bid, uint256 expiryTime)
+ */
 export async function handleNewKing(log: any) {
-  const { roomId, king, bid, expiryBlock } = log.args;
+  const { roomId, king, bid, expiryTime } = log.args;
 
-  const roomData = await redis.get(`room:${roomId}`);
-  if (!roomData) {
-    console.error(`Room ${roomId} not found in Redis for NewKing event`);
-    return;
+  const {
+    transactionHash,
+    logIndex,
+    blockNumber,
+    blockTimestamp,
+  } = log;
+
+  const roomIdStr = roomId.toString();
+
+  /* ---------------------------
+   * 1️⃣ STORE EVENT IN POSTGRES
+   * --------------------------- */
+  await pool.query(
+    `
+    INSERT INTO new_king_events (
+      room_id,
+      king,
+      bid_amount,
+      expiry_time,
+      tx_hash,
+      log_index,
+      block_number,
+      block_time
+    )
+    VALUES ($1,$2,$3,$4,$5,$6,$7,to_timestamp($8))
+    ON CONFLICT (tx_hash, log_index) DO NOTHING
+    `,
+    [
+      roomIdStr,
+      king.toLowerCase(),
+      bid.toString(),
+      expiryTime.toString(),
+      transactionHash,
+      logIndex,
+      blockNumber,
+      Number(blockTimestamp),
+    ]
+  );
+
+  /* ---------------------------
+   * 2️⃣ UPDATE REDIS ROOM STATE WITH TOTAL POT
+   * --------------------------- */
+  const roomData = await redis.get(`room:${roomIdStr}`);
+  if (roomData) {
+    const room = JSON.parse(roomData);
+    
+    // Calculate totalPot
+    const currentPot = BigInt(room.totalPot || '0');
+    const newBid = BigInt(bid.toString());
+    
+    // Add the new bid to totalPot
+    // Note: When king is dethroned, the refund will be subtracted by kingDethroned handler
+    room.totalPot = (currentPot + newBid).toString();
+    
+    // Update room state
+    room.state = 'ACTIVE';
+    room.currentKing = king.toLowerCase();
+    room.currentBid = bid.toString();
+    room.expiryTime = Number(expiryTime) * 1000;
+
+    await redis.set(`room:${roomIdStr}`, JSON.stringify(room));
   }
 
-  const room = JSON.parse(roomData);
+  /* ---------------------------
+   * 3️⃣ PUBLISH REALTIME UPDATE
+   * --------------------------- */
+  const payload = {
+    type: 'NEW_KING',
+    roomId: roomIdStr,
+    king: king.toLowerCase(),
+    bid: bid.toString(),
+    expiryTime: expiryTime.toString(),
+    txHash: transactionHash,
+  };
 
-  const oldBid = BigInt(room.currentBid || "0");
-  const newBid = BigInt(bid.toString());
-  const totalPot = BigInt(room.totalPot || "0");
+  await redis.publish(`room:${roomIdStr}`, JSON.stringify(payload));
 
-  room.currentKing = king;
-  room.currentBid = newBid.toString();
-  room.totalPot = (totalPot + newBid - oldBid).toString();
-  room.expiryBlock = expiryBlock.toString();
-
-  console.log(
-    `Updating room ${roomId} - New King: ${king}, Bid: ${newBid.toString()}`
-  );
-  console.log(`Room data before save:`, JSON.stringify(room));
-
-  await redis.set(`room:${roomId}`, JSON.stringify(room), { EX: 7200 });
-  await redis.sAdd(`room:${roomId}:participants`, king);
-
-  await redis.publish(
-    `room:${roomId}`,
-    JSON.stringify({
-      type: "NEW_KING",
-      roomId: roomId.toString(),
-      king,
-      bid: newBid.toString(),
-      expiryBlock: expiryBlock.toString(),
-      started: true,
-    })
-  );
-
-  // After saving to Redis
-  await pool.query(
-    `INSERT INTO bids (room_id, player, amount) VALUES ($1, $2, $3)`,
-    [roomId.toString(), king, newBid.toString()]
-  );
-
-  console.log(`New king: ${roomId}`);
+  console.log(`[Indexer] New king in room ${roomIdStr}: ${king} with bid ${bid}`);
 }

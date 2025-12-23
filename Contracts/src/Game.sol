@@ -7,91 +7,173 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
 
+/**
+ * @title PotGame - Secure King of the Hill Game
+ * @notice A competitive bidding game where players compete to be the last king when the timer expires
+ * @dev Implements pull payment pattern. MEV protection via Flashbots RPC (client-side)
+ */
 contract PotGame is Ownable, ReentrancyGuard, Pausable {
     using SafeERC20 for IERC20;
+
+    // ===== Constants =====
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+
+    // Winner-only finalize window (after expiry). After this, anyone can finalize.
+    uint256 public constant FINALIZE_GRACE_PERIOD = 1 hours;
+
+    // If a non-winner finalizes after grace, they get 1% of total pot.
+    uint256 public constant FINALIZER_REWARD_BPS = 100; // 1%
     
-    // Constants
-    uint256 public constant BPS_DENOMINATOR = 10000;
-    uint256 public constant FALLBACK_BLOCKS = 43200; 
+    // Maximum bid limits per room type
+    uint256 public constant CASUAL_MAX_BID = 1000e6; // 1,000 USDC
+    uint256 public constant DEGEN_MAX_BID = 5000e6; // 5,000 USDC
+    uint256 public constant HIGH_ROLLER_MAX_BID = 50000e6; // 50,000 USDC
+
+    // Room creation fee (non-refundable, charged on room creation, prevents spam)
+    uint256 public roomCreationFee = 1e6; // 1 USDC
+
+    // Minimum time before creator can cancel (prevents front-run griefing)
+    uint256 public constant MIN_CANCEL_AGE = 5 minutes;
+
     address public immutable USDC;
-    
-    // State variables
-    struct RoomConfig {
-        uint256 seedAmount;
-        uint256 stepBps;
-        uint256 refundBps;
-        uint256 rakeBps;
-        uint256 timerBlocks;
+    address public protocolWallet;
+
+    // ===== Enums =====
+    enum RoomState {
+        Created,    // Room created, waiting for first bid
+        Active,     // Room has started, accepting bids
+        Cancelled,  // Room cancelled by creator
+        Finalized   // Room completed and rewards distributed
     }
-    
+
+    // ===== Custom Errors (Gas Efficient) =====
+    error RoomNotFound(uint256 roomId);
+    error RoomAlreadyFinalized(uint256 roomId);
+    error RoomAlreadyStarted(uint256 roomId);
+    error RoomNotActive(uint256 roomId);
+    error RoomExpired(uint256 roomId);
+    error RoomNotExpired(uint256 roomId);
+    error InsufficientBid(uint256 provided, uint256 required);
+    error Unauthorized(address caller);
+    error InvalidRoomType(uint8 roomType);
+    error CreatorCannotPlay(uint256 roomId);
+    error InvalidAmount();
+    error NothingToWithdraw();
+    error BidExceedsMaximum(uint256 amount, uint256 maximum);
+    error CancelTooEarly(uint256 roomId);
+    error InsufficientAllowance();
+    error InvalidRoomState(uint256 roomId, RoomState currentState);
+
+    // ===== Config & State =====
+    struct RoomConfig {
+        uint256 seedAmount;         // USDC is 6 decimals
+        uint256 stepBps;            // 11500 = +15%, 12000 = +20%
+        uint256 refundBps;          // 8000 = 80%, 7000 = 70%
+        uint256 protocolRakeBps;    // 1200 = 12%
+        uint256 creatorRakeBps;     // 300 = 3%
+        uint256 creatorMaxReward;   // Maximum creator reward in USDC (with 6 decimals)
+        uint256 timerDuration;      // 5 minutes
+        uint256 maxBid;             // Maximum allowed bid
+    }
+
     struct Room {
-        uint256 id;
         uint8 roomType;
-        address token;
         address creator;
         address currentKing;
+        address token; // fixed to USDC in this version
         uint256 currentBid;
-        uint256 expiryBlock;
+        uint256 expiryTime;       // timestamp when room expires
         uint256 totalPot;
-        bool finalized;
-        bool started;
-        uint256 createdBlock;
+        uint256 createdTimestamp; // for analytics and cancel validation
+        uint256 startTime;        // timestamp when room started
+        RoomState state;
     }
-    
-    // Storage
+
     mapping(uint8 => RoomConfig) public roomConfigs;
     mapping(uint256 => Room) public rooms;
-    mapping(uint256 => mapping(address => bool)) public wasKing;
-    
     uint256 public roomCounter;
-    address public protocolWallet;
-    
-    // Events
-    event RoomCreated(uint256 indexed roomId, address indexed creator, uint8 roomType);
+
+    // Pull payment pattern - prevents DoS attacks
+    mapping(address => uint256) public pendingWithdrawals;
+
+    // ===== Events =====
+    event RoomCreated(uint256 indexed roomId, address indexed creator, uint8 indexed roomType, uint256 creationFee);
     event RoomCancelled(uint256 indexed roomId, address indexed creator, uint256 refund);
-    event RoomStarted(uint256 indexed roomId, address indexed firstPlayer, uint256 expiryBlock);
-    event NewKing(uint256 indexed roomId, address indexed king, uint256 bid, uint256 expiryBlock);
-    event KingDethroned(uint256 indexed roomId, address indexed oldKing, uint256 refund, uint256 loss);
-    event RoomFinalized(uint256 indexed roomId, address indexed winner, uint256 payout, address finalizer, uint256 reward);
+    event RoomStarted(uint256 indexed roomId, address indexed firstPlayer, uint256 expiryTime);
+    event NewKing(uint256 indexed roomId, address indexed king, uint256 bid, uint256 expiryTime);
+    event KingDethroned(
+        uint256 indexed roomId,
+        address indexed oldKing,
+        address indexed newKing,
+        uint256 refund,
+        uint256 loss
+    );
+    event RoomFinalized(
+        uint256 indexed roomId,
+        address indexed winner,
+        uint256 payout,
+        address indexed finalizer,
+        uint256 finalizerReward
+    );
+    event WithdrawalQueued(uint256 indexed roomId, address indexed user, uint256 amount);
+    event WithdrawalClaimed(address indexed user, uint256 amount);
+    event RoomCreationFeeUpdated(uint256 oldFee, uint256 newFee);
 
     constructor(address _protocolWallet, address _usdcToken) Ownable(msg.sender) {
         require(_protocolWallet != address(0), "Invalid protocol wallet");
         require(_usdcToken != address(0), "Invalid USDC");
-        
+
         protocolWallet = _protocolWallet;
         USDC = _usdcToken;
-        
-        // Casual: 10 USDC, +15%, 90% refund, 5% rake, 5min
+
+        // Casual Room: Seed 10 USDC, Creator max 50 USDC
         roomConfigs[0] = RoomConfig({
             seedAmount: 10e6,
             stepBps: 11500,
-            refundBps: 9000,
-            rakeBps: 500,
-            timerBlocks: 150
+            refundBps: 8000,
+            protocolRakeBps: 1200,      // 12%
+            creatorRakeBps: 300,        // 3%
+            creatorMaxReward: 50e6,     // $50 max
+            timerDuration: 5 minutes,
+            maxBid: CASUAL_MAX_BID
         });
-        
-        // Degen: 20 USDC, +20%, 75% refund, 5% rake, 3min
+
+        // Degen Room: Seed 25 USDC, Creator max 100 USDC
         roomConfigs[1] = RoomConfig({
-            seedAmount: 20e6,
+            seedAmount: 25e6,
             stepBps: 12000,
-            refundBps: 7500,
-            rakeBps: 500,
-            timerBlocks: 90
+            refundBps: 7000,
+            protocolRakeBps: 1200,      // 12%
+            creatorRakeBps: 300,        // 3%
+            creatorMaxReward: 100e6,    // $100 max
+            timerDuration: 5 minutes,
+            maxBid: DEGEN_MAX_BID
         });
-        
-        // High Roller: 100 USDC, +15%, 80% refund, 4.5% rake, 5min
+
+        // High Roller Room: Seed 100 USDC, Creator max 500 USDC
         roomConfigs[2] = RoomConfig({
             seedAmount: 100e6,
             stepBps: 11500,
             refundBps: 8000,
-            rakeBps: 450,
-            timerBlocks: 150
+            protocolRakeBps: 1200,      // 12%
+            creatorRakeBps: 300,        // 3%
+            creatorMaxReward: 500e6,    // $500 max
+            timerDuration: 5 minutes,
+            maxBid: HIGH_ROLLER_MAX_BID
         });
     }
+
+    // ===== Admin Functions =====
 
     function setProtocolWallet(address _wallet) external onlyOwner {
         require(_wallet != address(0), "Invalid wallet");
         protocolWallet = _wallet;
+    }
+
+    function setRoomCreationFee(uint256 _fee) external onlyOwner {
+        require(_fee <= 10e6, "Fee too high"); // Max 10 USDC
+        emit RoomCreationFeeUpdated(roomCreationFee, _fee);
+        roomCreationFee = _fee;
     }
 
     function pause() external onlyOwner {
@@ -102,170 +184,265 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
         _unpause();
     }
 
+    // ===== Core Functions =====
+
+    /**
+     * @notice Create a new game room
+     * @param roomType 0 = Casual, 1 = Degen, 2 = High Roller
+     * @return roomId The ID of the created room
+     */
     function createRoom(uint8 roomType) external nonReentrant whenNotPaused returns (uint256) {
-        require(roomType <= 2, "Invalid room type");
-        
+        if (roomType > 2) revert InvalidRoomType(roomType);
+
         RoomConfig memory config = roomConfigs[roomType];
         uint256 roomId = roomCounter++;
+
+        // Total required: seed + creation fee
+        uint256 totalRequired = config.seedAmount + roomCreationFee;
         
+        if (IERC20(USDC).allowance(msg.sender, address(this)) < totalRequired) {
+            revert InsufficientAllowance();
+        }
+        
+        // Transfer seed to contract
         IERC20(USDC).safeTransferFrom(msg.sender, address(this), config.seedAmount);
         
+        // Transfer creation fee directly to protocol wallet
+        if (roomCreationFee > 0) {
+            IERC20(USDC).safeTransferFrom(msg.sender, protocolWallet, roomCreationFee);
+        }
+
         rooms[roomId] = Room({
-            id: roomId,
             roomType: roomType,
             token: USDC,
             creator: msg.sender,
             currentKing: address(0),
             currentBid: 0,
-            expiryBlock: 0,
+            expiryTime: 0,
             totalPot: config.seedAmount,
-            finalized: false,
-            started: false,
-            createdBlock: block.number
+            createdTimestamp: block.timestamp,
+            startTime: 0,
+            state: RoomState.Created
         });
-        
-        emit RoomCreated(roomId, msg.sender, roomType);
+
+        emit RoomCreated(roomId, msg.sender, roomType, roomCreationFee);
         return roomId;
     }
 
+    /**
+     * @notice Cancel an unstarted room and recover full seed (creation fee already paid, non-refundable)
+     * @param roomId The ID of the room to cancel
+     */
     function cancelRoom(uint256 roomId) external nonReentrant {
         Room storage room = rooms[roomId];
-        require(msg.sender == room.creator, "Not creator");
-        require(!room.started, "Room already started");
-        require(!room.finalized, "Already finalized");
-        
-        room.finalized = true;
-        
-        IERC20(USDC).safeTransfer(room.creator, room.totalPot);
-        
+        if (room.creator == address(0)) revert RoomNotFound(roomId);
+        if (msg.sender != room.creator) revert Unauthorized(msg.sender);
+        if (room.state != RoomState.Created) revert InvalidRoomState(roomId, room.state);
+
+        if (block.timestamp < room.createdTimestamp + MIN_CANCEL_AGE) {
+            revert CancelTooEarly(roomId);
+        }
+
+        room.state = RoomState.Cancelled;
+
+        // Refund full seed (creation fee was already paid and is non-refundable)
+        IERC20(room.token).safeTransfer(room.creator, room.totalPot);
         emit RoomCancelled(roomId, room.creator, room.totalPot);
     }
 
-    function overtake(uint256 roomId, uint256 amount) external nonReentrant whenNotPaused {
+    /**
+     * @notice Place a bid to become king
+     * @param roomId The room to bid on
+     * @param amount The bid amount
+     * @dev Use Flashbots RPC (https://rpc.flashbots.net) for MEV protection
+     */
+    function placeBid(uint256 roomId, uint256 amount) external nonReentrant whenNotPaused {
         Room storage room = rooms[roomId];
-        require(!room.finalized, "Room finalized");
-        require(msg.sender != room.creator, "Creator cannot play");
+        if (room.creator == address(0)) revert RoomNotFound(roomId);
+        if (room.state != RoomState.Created && room.state != RoomState.Active) {
+            revert InvalidRoomState(roomId, room.state);
+        }
+        if (msg.sender == room.creator) revert CreatorCannotPlay(roomId);
         
         RoomConfig memory config = roomConfigs[room.roomType];
-        
-        if (!room.started) {
-            require(amount >= config.seedAmount, "Insufficient first bid");
-            require(block.number < room.createdBlock + FALLBACK_BLOCKS, "Room expired");
-            
-            IERC20(USDC).safeTransferFrom(msg.sender, address(this), amount);
-            
-            room.currentKing = msg.sender;
-            room.currentBid = amount;
-            room.totalPot += amount;
-            room.started = true;
-            room.expiryBlock = block.number + config.timerBlocks;
-            
-            wasKing[roomId][msg.sender] = true;
-            
-            emit RoomStarted(roomId, msg.sender, room.expiryBlock);
-            emit NewKing(roomId, msg.sender, amount, room.expiryBlock);
-            
-        } else {
-            require(block.number < room.expiryBlock, "Room expired");
-            
-            uint256 minBid = (room.currentBid * config.stepBps) / BPS_DENOMINATOR;
-            require(amount >= minBid, "Bid too low");
-            
-            address oldKing = room.currentKing;
-            uint256 oldBid = room.currentBid;
-            
-            uint256 refund = (oldBid * config.refundBps) / BPS_DENOMINATOR;
-            uint256 loss = oldBid - refund;
+
+        if (amount == 0) revert InvalidAmount();
+        if (amount > config.maxBid) revert BidExceedsMaximum(amount, config.maxBid);
+
+        if (IERC20(room.token).allowance(msg.sender, address(this)) < amount) {
+            revert InsufficientAllowance();
+        }
+
+        if (room.state == RoomState.Created) {
+            // First bid - start the room
+            if (amount < config.seedAmount) {
+                revert InsufficientBid(amount, config.seedAmount);
+            }
+
+            IERC20(room.token).safeTransferFrom(msg.sender, address(this), amount);
 
             room.currentKing = msg.sender;
             room.currentBid = amount;
+            room.totalPot += amount;
+            room.state = RoomState.Active;
+            room.startTime = block.timestamp;
+            room.expiryTime = block.timestamp + config.timerDuration;
+
+            emit RoomStarted(roomId, msg.sender, room.expiryTime);
+            emit NewKing(roomId, msg.sender, amount, room.expiryTime);
+        } else {
+            // Subsequent bid - overtake current king
+            if (block.timestamp >= room.expiryTime) revert RoomExpired(roomId);
+            if (msg.sender == room.currentKing) revert Unauthorized(msg.sender);
+
+            uint256 minBid = (room.currentBid * config.stepBps + BPS_DENOMINATOR - 1) /
+                BPS_DENOMINATOR;
+
+            if (amount < minBid) revert InsufficientBid(amount, minBid);
+
+            address oldKing = room.currentKing;
+            uint256 oldBid = room.currentBid;
+
+            uint256 refund = (oldBid * config.refundBps) / BPS_DENOMINATOR;
+            uint256 loss;
+            unchecked {
+                loss = oldBid - refund;
+            }
+
+            // Effects
+            room.currentKing = msg.sender;
+            room.currentBid = amount;
             room.totalPot = room.totalPot + amount - refund;
-            
-            IERC20(USDC).safeTransferFrom(msg.sender, address(this), amount);
-            IERC20(USDC).safeTransfer(oldKing, refund);
-            
-            room.expiryBlock = block.number + config.timerBlocks;
-            
-            wasKing[roomId][msg.sender] = true;
-            
-            emit KingDethroned(roomId, oldKing, refund, loss);
-            emit NewKing(roomId, msg.sender, amount, room.expiryBlock);
+            room.expiryTime = block.timestamp + config.timerDuration;
+
+            // Interactions
+            IERC20(room.token).safeTransferFrom(msg.sender, address(this), amount);
+            pendingWithdrawals[oldKing] += refund;
+
+            emit KingDethroned(roomId, oldKing, msg.sender, refund, loss);
+            emit NewKing(roomId, msg.sender, amount, room.expiryTime);
+            emit WithdrawalQueued(roomId, oldKing, refund);
         }
     }
-    
-    function finalize(uint256 roomId) external nonReentrant whenNotPaused {
+
+    /**
+     * @notice Finalize a completed game and distribute rewards
+     * @param roomId The room to finalize
+     */
+    function finalize(uint256 roomId) external nonReentrant {
         Room storage room = rooms[roomId];
-        require(!room.finalized, "Already finalized");
-        require(room.started, "Room not started");
-        require(block.number >= room.expiryBlock, "Room not expired");
-        
-        uint256 blocksSinceExpiry = block.number - room.expiryBlock;
-        uint256 reward = 0;
-        
-        
-        if (blocksSinceExpiry < FALLBACK_BLOCKS) {
-            require(msg.sender == room.currentKing, "Only winner can finalize");
-        } else {
-            // 24h+: anyone can finalize, gets reward
-        if (room.totalPot > 100e6) {
-            reward = room.totalPot >= 0.5e6 ? 0.5e6 : 0;
-        } else {
-            reward = room.totalPot >= 1e6 ? 1e6 : 0;
+        if (room.creator == address(0)) revert RoomNotFound(roomId);
+        if (room.state != RoomState.Active) revert InvalidRoomState(roomId, room.state);
+        if (block.timestamp < room.expiryTime) revert RoomNotExpired(roomId);
+
+        uint256 timeSinceExpiry = block.timestamp - room.expiryTime;
+
+        if (timeSinceExpiry < FINALIZE_GRACE_PERIOD) {
+            if (msg.sender != room.currentKing) revert Unauthorized(msg.sender);
         }
-    }
-        
-        room.finalized = true;
-        uint256 potAfterReward = room.totalPot - reward;
+
+        room.state = RoomState.Finalized;
+
         RoomConfig memory config = roomConfigs[room.roomType];
-        uint256 rake = (potAfterReward * config.rakeBps) / BPS_DENOMINATOR;
-        uint256 payout = potAfterReward - rake;
-        uint256 protocolShare = rake / 2;
-        uint256 creatorShare = rake - protocolShare;
-        
-        if (reward > 0) {
-            IERC20(USDC).safeTransfer(msg.sender, reward);
+
+        uint256 protocolShare = (room.totalPot * config.protocolRakeBps) / BPS_DENOMINATOR;
+
+        uint256 creatorShare = (room.totalPot * config.creatorRakeBps) / BPS_DENOMINATOR;
+        if (creatorShare > config.creatorMaxReward) {
+            creatorShare = config.creatorMaxReward;
         }
-        IERC20(USDC).safeTransfer(room.currentKing, payout);
-        IERC20(USDC).safeTransfer(protocolWallet, protocolShare);
-        IERC20(USDC).safeTransfer(room.creator, creatorShare);
-        
-        emit RoomFinalized(roomId, room.currentKing, payout, msg.sender, reward);
+
+        uint256 finalizerReward = 0;
+        if (timeSinceExpiry >= FINALIZE_GRACE_PERIOD && msg.sender != room.currentKing) {
+            finalizerReward = (room.totalPot * FINALIZER_REWARD_BPS) / BPS_DENOMINATOR;
+        }
+
+        uint256 payout;
+        unchecked {
+            payout = room.totalPot - protocolShare - creatorShare - finalizerReward;
+        }
+
+        IERC20(room.token).safeTransfer(room.currentKing, payout);
+
+        if (finalizerReward > 0) {
+            IERC20(room.token).safeTransfer(msg.sender, finalizerReward);
+        }
+
+        IERC20(room.token).safeTransfer(protocolWallet, protocolShare);
+        IERC20(room.token).safeTransfer(room.creator, creatorShare);
+
+        emit RoomFinalized(roomId, room.currentKing, payout, msg.sender, finalizerReward);
     }
-    
+
+    /**
+     * @notice Withdraw pending refunds (pull payment pattern)
+     */
+    function withdraw() external nonReentrant {
+        uint256 amount = pendingWithdrawals[msg.sender];
+        if (amount == 0) revert NothingToWithdraw();
+
+        pendingWithdrawals[msg.sender] = 0;
+
+        IERC20(USDC).safeTransfer(msg.sender, amount);
+        emit WithdrawalClaimed(msg.sender, amount);
+    }
+
+    // ===== View Functions =====
+
     function getRoom(uint256 roomId) external view returns (Room memory) {
-        return rooms[roomId];
+        Room memory room = rooms[roomId];
+        if (room.creator == address(0)) revert RoomNotFound(roomId);
+        return room;
     }
-    
+
     function getMinNextBid(uint256 roomId) external view returns (uint256) {
         Room memory room = rooms[roomId];
-        if (!room.started) {
-            return roomConfigs[room.roomType].seedAmount;
-        }
+        if (room.creator == address(0)) revert RoomNotFound(roomId);
+
         RoomConfig memory config = roomConfigs[room.roomType];
-        return (room.currentBid * config.stepBps) / BPS_DENOMINATOR;
+
+        if (room.state == RoomState.Created) return config.seedAmount;
+
+        return (room.currentBid * config.stepBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
     }
-    
+
     function canFinalize(uint256 roomId, address caller) external view returns (bool) {
         Room memory room = rooms[roomId];
-        if (room.finalized || !room.started || block.number < room.expiryBlock) {
-            return false;
-        }
-        
-        uint256 blocksSinceExpiry = block.number - room.expiryBlock;
-        if (blocksSinceExpiry < FALLBACK_BLOCKS) {
+        if (room.creator == address(0)) return false;
+        if (room.state != RoomState.Active) return false;
+        if (block.timestamp < room.expiryTime) return false;
+
+        uint256 timeSinceExpiry = block.timestamp - room.expiryTime;
+        if (timeSinceExpiry < FINALIZE_GRACE_PERIOD) {
             return caller == room.currentKing;
         }
         return true;
     }
-    
-    function getBlocksRemaining(uint256 roomId) external view returns (uint256) {
+
+    function getTimeRemaining(uint256 roomId) external view returns (uint256) {
         Room memory room = rooms[roomId];
-        if (!room.started || room.finalized) {
-            return 0;
-        }
-        if (block.number >= room.expiryBlock) {
-            return 0;
-        }
-        return room.expiryBlock - block.number;
+        if (room.creator == address(0)) return 0;
+        if (room.state != RoomState.Active) return 0;
+        if (block.timestamp >= room.expiryTime) return 0;
+        return room.expiryTime - block.timestamp;
     }
-}
+
+    function getPendingWithdrawal(address user) external view returns (uint256) {
+        return pendingWithdrawals[user];
+    }
+
+    function isValidRoom(uint256 roomId) external view returns (bool) {
+        return roomId < roomCounter && rooms[roomId].creator != address(0);
+    }
+
+    function getRoomConfig(uint8 roomType) external view returns (RoomConfig memory) {
+        if (roomType > 2) revert InvalidRoomType(roomType);
+        return roomConfigs[roomType];
+    }
+
+    function getRoomState(uint256 roomId) external view returns (RoomState) {
+        Room memory room = rooms[roomId];
+        if (room.creator == address(0)) revert RoomNotFound(roomId);
+        return room.state;
+    }
+}   

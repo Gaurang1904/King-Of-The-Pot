@@ -12,7 +12,7 @@ export const config = createConfig({
   },
 });
 
-export const CONTRACT_ADDRESS = '0x8edd3b3b2c31EDE2dF76CF81B9F03B9447c2297A' as const;
-export const USDC_ADDRESS = '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as const;
+export const CONTRACT_ADDRESS = '0x7c755397daCaD3b72A11D2248076b2da7d7A2c46' as const;
+export const USDC_ADDRESS = '0xb201D8B6e31Df7C9aA302F34063C9f7303727e01' as const;
 
 export const BLOCK_TIME = 2;

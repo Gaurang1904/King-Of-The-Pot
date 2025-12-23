@@ -17,11 +17,16 @@ import { useRoomSocket } from "../Hooks/useRoomSocket";
 interface RoomCardProps {
   room: UIRoom;
   isFinalized?: boolean;
+  onRefresh?: () => void;
 }
 
 const FALLBACK_BLOCKS = 43200;
 
-export default function RoomCard({ room, isFinalized = false }: RoomCardProps) {
+export default function RoomCard({
+  room,
+  isFinalized = false,
+  onRefresh,
+}: RoomCardProps) {
   const { theme } = useTheme();
   const isDark = theme === "dark";
   const { address, isConnected } = useAccount();
@@ -92,8 +97,17 @@ export default function RoomCard({ room, isFinalized = false }: RoomCardProps) {
     if (overtakeHash && !isOvertaking) {
       setShowBidInput(false);
       setBidAmount("");
+      setTimeout(() => onRefresh?.(), 2000);
     }
   }, [overtakeHash, isOvertaking]);
+
+  useEffect(() => {
+    if (cancelHash && !isCancelling) {
+      setTimeout(() => {
+        if (onRefresh) onRefresh();
+      }, 2000);
+    }
+  }, [cancelHash, isCancelling, onRefresh]);
 
   useEffect(() => {
     if (!localRoom.expiryBlock || !currentBlock || localRoom.finalized) {

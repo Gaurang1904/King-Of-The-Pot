@@ -27,11 +27,7 @@ interface RoomCardProps {
 
 const FINALIZE_GRACE_PERIOD = 3600;
 
-function RoomCard({
-  room,
-  isFinalized = false,
-  onRefresh,
-}: RoomCardProps) {
+function RoomCard({ room, isFinalized = false, onRefresh }: RoomCardProps) {
   const { theme } = useTheme();
   const isDark = theme === "dark";
   const { address, isConnected } = useAccount();
@@ -251,6 +247,27 @@ function RoomCard({
   const bidAmountBigInt = bidAmount ? parseUSDC(bidAmount) : BigInt(0);
   const hasAllowance = allowance && allowance >= bidAmountBigInt;
 
+  // Calculate 48-hour hard deadline
+  const MAX_ROOM_DURATION = 48 * 60 * 60; // 48 hours in seconds
+  const roomDeadline = localRoom.startTime
+    ? localRoom.startTime + MAX_ROOM_DURATION * 1000 // Convert to ms
+    : null;
+
+  const timeUntilDeadline = roomDeadline
+    ? Math.max(0, Math.floor((roomDeadline - Date.now()) / 1000))
+    : 0;
+
+  const formatDeadline = (seconds: number) => {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return `${hours}h ${minutes}m remaining`;
+  };
+
+  const deadlineFormatted =
+    roomDeadline && localRoom.state === "ACTIVE"
+      ? formatDeadline(timeUntilDeadline)
+      : null;
+
   return (
     <div
       className={`${
@@ -302,6 +319,18 @@ function RoomCard({
         </div>
       </div>
 
+
+        <div
+          className={`text-xs ${
+            isDark ? "text-gray-400" : "text-gray-600"
+          } -mt-2`}
+        >
+          Room hard deadline:<label className="font-bold text-sm pl-4 align-center justify-center text-red-700">
+
+            {deadlineFormatted}
+            </label> 
+        </div>
+      
       <div className="space-y-3">
         <div className="flex items-baseline space-x-2">
           <TrendingUp
@@ -479,6 +508,5 @@ function RoomCard({
       )}
     </div>
   );
-  
 }
-export default memo(RoomCard);  
+export default memo(RoomCard);

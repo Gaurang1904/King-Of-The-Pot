@@ -64,8 +64,7 @@ export interface RoomConfig {
   protocolRakeBps: bigint;
   creatorRakeBps: bigint;
   creatorMaxReward: bigint;
-  timerDuration: bigint; // in seconds
-  maxBid: bigint;
+  timerDuration: bigint; 
 }
 
 // UI Room structure (transformed for display)

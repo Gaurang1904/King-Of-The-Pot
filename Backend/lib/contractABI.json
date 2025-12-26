@@ -21,20 +21,6 @@
     },
     {
       "type": "function",
-      "name": "CASUAL_MAX_BID",
-      "inputs": [],
-      "outputs": [{ "name": "", "type": "uint256", "internalType": "uint256" }],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
-      "name": "DEGEN_MAX_BID",
-      "inputs": [],
-      "outputs": [{ "name": "", "type": "uint256", "internalType": "uint256" }],
-      "stateMutability": "view"
-    },
-    {
-      "type": "function",
       "name": "FINALIZER_REWARD_BPS",
       "inputs": [],
       "outputs": [{ "name": "", "type": "uint256", "internalType": "uint256" }],
@@ -49,7 +35,7 @@
     },
     {
       "type": "function",
-      "name": "HIGH_ROLLER_MAX_BID",
+      "name": "MAX_ROOM_DURATION",
       "inputs": [],
       "outputs": [{ "name": "", "type": "uint256", "internalType": "uint256" }],
       "stateMutability": "view"
@@ -220,8 +206,7 @@
               "name": "timerDuration",
               "type": "uint256",
               "internalType": "uint256"
-            },
-            { "name": "maxBid", "type": "uint256", "internalType": "uint256" }
+            }
           ]
         }
       ],
@@ -339,8 +324,7 @@
           "name": "timerDuration",
           "type": "uint256",
           "internalType": "uint256"
-        },
-        { "name": "maxBid", "type": "uint256", "internalType": "uint256" }
+        }
       ],
       "stateMutability": "view"
     },
@@ -718,14 +702,6 @@
         }
       ],
       "anonymous": false
-    },
-    {
-      "type": "error",
-      "name": "BidExceedsMaximum",
-      "inputs": [
-        { "name": "amount", "type": "uint256", "internalType": "uint256" },
-        { "name": "maximum", "type": "uint256", "internalType": "uint256" }
-      ]
     },
     {
       "type": "error",

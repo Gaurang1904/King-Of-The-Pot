@@ -19,7 +19,6 @@ const ROOM_CONFIGS = {
     creationFee: '1',
     stepPercentage: 15,
     timerDuration: '5 minutes',
-    maxBid: '1,000',
     color: 'border-blue-600',
   },
   degen: {
@@ -29,7 +28,6 @@ const ROOM_CONFIGS = {
     creationFee: '1',
     stepPercentage: 20,
     timerDuration: '5 minutes',
-    maxBid: '5,000',
     color: 'border-purple-600',
   },
   high_roller: {
@@ -39,7 +37,6 @@ const ROOM_CONFIGS = {
     creationFee: '1',
     stepPercentage: 15,
     timerDuration: '5 minutes',
-    maxBid: '50,000',
     color: 'border-red-600',
   },
 };
@@ -175,11 +172,6 @@ export default function Create({ onNavigate }: CreateProps) {
                 <div className="space-y-1">
                   <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Timer Duration</p>
                   <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>{config.timerDuration}</p>
-                </div>
-
-                <div className="space-y-1">
-                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>Max Bid</p>
-                  <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-black'}`}>{config.maxBid} USDC</p>
                 </div>
 
                 <div className="space-y-1">

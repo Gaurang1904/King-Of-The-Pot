@@ -24,10 +24,8 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
     // If a non-winner finalizes after grace, they get 1% of total pot.
     uint256 public constant FINALIZER_REWARD_BPS = 100; // 1%
     
-    // Maximum bid limits per room type
-    uint256 public constant CASUAL_MAX_BID = 1000e6; // 1,000 USDC
-    uint256 public constant DEGEN_MAX_BID = 5000e6; // 5,000 USDC
-    uint256 public constant HIGH_ROLLER_MAX_BID = 50000e6; // 50,000 USDC
+    // Maximum duration from room start - prevents infinite games
+    uint256 public constant MAX_ROOM_DURATION = 48 hours;
 
     // Room creation fee (non-refundable, charged on room creation, prevents spam)
     uint256 public roomCreationFee = 1e6; // 1 USDC
@@ -59,7 +57,6 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
     error CreatorCannotPlay(uint256 roomId);
     error InvalidAmount();
     error NothingToWithdraw();
-    error BidExceedsMaximum(uint256 amount, uint256 maximum);
     error CancelTooEarly(uint256 roomId);
     error InsufficientAllowance();
     error InvalidRoomState(uint256 roomId, RoomState currentState);
@@ -73,7 +70,6 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
         uint256 creatorRakeBps;     // 300 = 3%
         uint256 creatorMaxReward;   // Maximum creator reward in USDC (with 6 decimals)
         uint256 timerDuration;      // 5 minutes
-        uint256 maxBid;             // Maximum allowed bid
     }
 
     struct Room {
@@ -134,8 +130,7 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
             protocolRakeBps: 1200,      // 12%
             creatorRakeBps: 300,        // 3%
             creatorMaxReward: 50e6,     // $50 max
-            timerDuration: 5 minutes,
-            maxBid: CASUAL_MAX_BID
+            timerDuration: 5 minutes
         });
 
         // Degen Room: Seed 25 USDC, Creator max 100 USDC
@@ -146,8 +141,7 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
             protocolRakeBps: 1200,      // 12%
             creatorRakeBps: 300,        // 3%
             creatorMaxReward: 100e6,    // $100 max
-            timerDuration: 5 minutes,
-            maxBid: DEGEN_MAX_BID
+            timerDuration: 5 minutes
         });
 
         // High Roller Room: Seed 100 USDC, Creator max 500 USDC
@@ -158,8 +152,7 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
             protocolRakeBps: 1200,      // 12%
             creatorRakeBps: 300,        // 3%
             creatorMaxReward: 500e6,    // $500 max
-            timerDuration: 5 minutes,
-            maxBid: HIGH_ROLLER_MAX_BID
+            timerDuration: 5 minutes
         });
     }
 
@@ -267,7 +260,6 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
         RoomConfig memory config = roomConfigs[room.roomType];
 
         if (amount == 0) revert InvalidAmount();
-        if (amount > config.maxBid) revert BidExceedsMaximum(amount, config.maxBid);
 
         if (IERC20(room.token).allowance(msg.sender, address(this)) < amount) {
             revert InsufficientAllowance();
@@ -293,6 +285,12 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
         } else {
             // Subsequent bid - overtake current king
             if (block.timestamp >= room.expiryTime) revert RoomExpired(roomId);
+            
+            // Prevent bids that would extend beyond 48-hour hard cap
+            if (block.timestamp + config.timerDuration > room.startTime + MAX_ROOM_DURATION) {
+                revert RoomExpired(roomId);
+            }
+            
             if (msg.sender == room.currentKing) revert Unauthorized(msg.sender);
 
             uint256 minBid = (room.currentBid * config.stepBps + BPS_DENOMINATOR - 1) /
@@ -309,11 +307,15 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
                 loss = oldBid - refund;
             }
 
+            // Calculate new expiry time with 48-hour hard cap
+            uint256 newExpiry = block.timestamp + config.timerDuration;
+            uint256 hardCap = room.startTime + MAX_ROOM_DURATION;
+            
             // Effects
             room.currentKing = msg.sender;
             room.currentBid = amount;
             room.totalPot = room.totalPot + amount - refund;
-            room.expiryTime = block.timestamp + config.timerDuration;
+            room.expiryTime = newExpiry < hardCap ? newExpiry : hardCap;
 
             // Interactions
             IERC20(room.token).safeTransferFrom(msg.sender, address(this), amount);
@@ -445,4 +447,4 @@ contract PotGame is Ownable, ReentrancyGuard, Pausable {
         if (room.creator == address(0)) revert RoomNotFound(roomId);
         return room.state;
     }
-}   
+}
